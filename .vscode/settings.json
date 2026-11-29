@@ -1,4 +1,4 @@
 {
-	"autoHide.autoHideSideBar": false,
-	"autoHide.autoHidePanel": false
+	"autoHide.autoHideSideBar": true,
+	"autoHide.autoHidePanel": true
 }
