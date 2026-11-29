@@ -324,7 +324,7 @@ function activate(context)
 	const disposable = vscode.commands.registerCommand(cmdId, () => updateLocalExtensions(context))
 
 	const button = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100)
-	button.text = '$(sync) Local'
+	button.text = '$(sync) Sync Extensions'
 	button.tooltip = 'Check and update custom extensions from local folder'
 	button.command = cmdId
 	button.show()
