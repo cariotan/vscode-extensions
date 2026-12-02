@@ -1,0 +1,249 @@
+const vscode = require('vscode')
+const fs = require('fs')
+const path = require('path')
+
+function activate(context)
+{
+	const disposable = vscode.commands.registerCommand('smartNewFile.create', async () =>
+	{
+		const activeEditor = vscode.window.activeTextEditor
+		const activeUri = activeEditor ? activeEditor.document.uri : null
+		const activeDir = activeUri && activeUri.scheme === 'file' ? path.dirname(activeUri.fsPath) : null
+
+		const workspaceFolder = getWorkspaceFolder(activeUri)
+		const workspaceRoot = workspaceFolder ? workspaceFolder.uri.fsPath : null
+
+		if(!workspaceRoot && !activeDir)
+		{
+			vscode.window.showErrorMessage('Open a folder or file before creating a new file.')
+			return
+		}
+
+		const rawInput = await vscode.window.showInputBox(
+		{
+			prompt: 'Enter filename, /root/path/file, or folder/path/file',
+			placeHolder: 'home/partials/Support.cshtml'
+		})
+
+		if(!rawInput || !rawInput.trim())
+		{
+			return
+		}
+
+		const input = rawInput.trim()
+
+		// 1. Root-relative path using leading '/'
+		if(input.startsWith('/'))
+		{
+			if(!workspaceRoot)
+			{
+				vscode.window.showErrorMessage('A workspace folder is required for root (/) paths.')
+				return
+			}
+
+			const cleaned = input.replace(/^\/+/, '')
+			const targetPath = path.join(workspaceRoot, cleaned)
+			await createAndOpen(targetPath, input.endsWith('/'))
+			return
+		}
+
+		// 2. Plain filename (no '/') -> create next to active file (or workspace root)
+		if(!input.includes('/'))
+		{
+			const baseDir = activeDir || workspaceRoot
+			const targetPath = path.join(baseDir, input)
+			await createAndOpen(targetPath, false)
+			return
+		}
+
+		// 3. Relative path with directory prefix -> search matching directories
+		const isDirOnly = input.endsWith('/')
+		const trimmed = isDirOnly ? input.slice(0, -1) : input
+		const lastSlash = trimmed.lastIndexOf('/')
+		const dirQuery = isDirOnly ? trimmed : trimmed.slice(0, lastSlash)
+		const fileName = isDirOnly ? '' : trimmed.slice(lastSlash + 1)
+
+		const config = vscode.workspace.getConfiguration('smartNewFile')
+		const ignoredList = config.get('ignoredFolders', ['node_modules', '.git', 'bin', 'obj'])
+		const ignoredSet = new Set(ignoredList.map(folder => folder.toLowerCase()))
+
+		const matches = workspaceRoot
+			? await findMatchingDirectories(workspaceRoot, dirQuery, ignoredSet)
+			: []
+
+		const items = matches.map(relDir =>
+		{
+			const displayPath = fileName ? `${relDir}/${fileName}` : `${relDir}/`
+			return {
+				label: displayPath,
+				fullPath: path.join(workspaceRoot, relDir, fileName)
+			}
+		})
+
+		// Append the active file's relative path at the bottom
+		if(activeDir)
+		{
+			const relActiveDir = workspaceRoot
+				? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
+				: activeDir.replace(/\\/g, '/')
+
+			const relativeDisplay = relActiveDir
+				? `${relActiveDir}/${dirQuery}${fileName ? '/' + fileName : '/'}`
+				: `${dirQuery}${fileName ? '/' + fileName : '/'}`
+
+			if(items.length > 0)
+			{
+				items.push(
+				{
+					label: 'Relative to current file',
+					kind: vscode.QuickPickItemKind.Separator
+				})
+			}
+
+			items.push(
+			{
+				label: relativeDisplay,
+				description: 'Relative to current file',
+				fullPath: path.join(activeDir, dirQuery, fileName)
+			})
+		}
+
+		if(items.length === 0)
+		{
+			vscode.window.showErrorMessage(`No matching directories found for '${dirQuery}'.`)
+			return
+		}
+
+		const picked = await vscode.window.showQuickPick(items,
+		{
+			placeHolder: `Select destination for ${fileName || dirQuery}`,
+			matchOnDescription: true
+		})
+
+		if(!picked)
+		{
+			return
+		}
+
+		await createAndOpen(picked.fullPath, isDirOnly)
+	})
+
+	context.subscriptions.push(disposable)
+}
+
+function getWorkspaceFolder(activeUri)
+{
+	if(activeUri)
+	{
+		const folder = vscode.workspace.getWorkspaceFolder(activeUri)
+		if(folder)
+		{
+			return folder
+		}
+	}
+
+	if(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
+	{
+		return vscode.workspace.workspaceFolders[0]
+	}
+
+	return null
+}
+
+async function findMatchingDirectories(rootDir, dirQuery, ignoredSet)
+{
+	const querySegments = dirQuery.toLowerCase().split('/').filter(Boolean)
+	const results = []
+
+	async function walk(currentDir, relPath)
+	{
+		let entries
+		try
+		{
+			entries = await fs.promises.readdir(currentDir, { withFileTypes: true })
+		}
+		catch(err)
+		{
+			return
+		}
+
+		for(const entry of entries)
+		{
+			if(!entry.isDirectory())
+			{
+				continue
+			}
+
+			if(ignoredSet.has(entry.name.toLowerCase()))
+			{
+				continue
+			}
+
+			const nextRel = relPath ? `${relPath}/${entry.name}` : entry.name
+
+			if(matchesQuery(nextRel, querySegments))
+			{
+				results.push(nextRel)
+			}
+
+			await walk(path.join(currentDir, entry.name), nextRel)
+		}
+	}
+
+	await walk(rootDir, '')
+
+	results.sort((a, b) => a.length - b.length || a.localeCompare(b))
+	return results
+}
+
+function matchesQuery(relDir, querySegments)
+{
+	const dirSegments = relDir.toLowerCase().split('/')
+	if(dirSegments.length < querySegments.length)
+	{
+		return false
+	}
+
+	const tail = dirSegments.slice(-querySegments.length)
+	const lastIndex = querySegments.length - 1
+
+	for(let i = 0; i < lastIndex; i++)
+	{
+		if(tail[i] !== querySegments[i])
+		{
+			return false
+		}
+	}
+
+	return tail[lastIndex].startsWith(querySegments[lastIndex])
+}
+
+async function createAndOpen(targetPath, isDirOnly)
+{
+	if(isDirOnly)
+	{
+		await fs.promises.mkdir(targetPath, { recursive: true })
+		vscode.window.showInformationMessage(`Created folder: ${targetPath}`)
+		return
+	}
+
+	await fs.promises.mkdir(path.dirname(targetPath), { recursive: true })
+
+	if(!fs.existsSync(targetPath))
+	{
+		await fs.promises.writeFile(targetPath, '', 'utf8')
+	}
+
+	const doc = await vscode.workspace.openTextDocument(targetPath)
+	await vscode.window.showTextDocument(doc)
+}
+
+function deactivate()
+{
+}
+
+module.exports =
+{
+	activate,
+	deactivate
+}
