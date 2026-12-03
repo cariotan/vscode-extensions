@@ -1,4 +1,5 @@
 {
 	"autoHide.autoHideSideBar": true,
-	"autoHide.autoHidePanel": true
+	"autoHide.autoHidePanel": true,
+	"antigravity.enableInlineDiff": true
 }
