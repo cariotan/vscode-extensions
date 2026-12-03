@@ -152,8 +152,14 @@ function getWorkspaceFolder(activeUri)
 
 async function findMatchingDirectories(rootDir, dirQuery, ignoredSet)
 {
-	const querySegments = dirQuery.toLowerCase().split('/').filter(Boolean)
-	const results = []
+	const rawQuerySegments = dirQuery.split('/').filter(Boolean)
+	if(rawQuerySegments.length === 0)
+	{
+		return []
+	}
+
+	const lowerQuerySegments = rawQuerySegments.map(segment => segment.toLowerCase())
+	const bestByPath = new Map()
 
 	async function walk(currentDir, relPath)
 	{
@@ -181,9 +187,15 @@ async function findMatchingDirectories(rootDir, dirQuery, ignoredSet)
 
 			const nextRel = relPath ? `${relPath}/${entry.name}` : entry.name
 
-			if(matchesQuery(nextRel, querySegments))
+			const match = matchDirectory(nextRel, rawQuerySegments, lowerQuerySegments)
+			if(match)
 			{
-				results.push(nextRel)
+				const key = match.relDir.toLowerCase()
+				const existing = bestByPath.get(key)
+				if(!existing || match.matchedSegments > existing.matchedSegments)
+				{
+					bestByPath.set(key, match)
+				}
 			}
 
 			await walk(path.join(currentDir, entry.name), nextRel)
@@ -192,30 +204,54 @@ async function findMatchingDirectories(rootDir, dirQuery, ignoredSet)
 
 	await walk(rootDir, '')
 
-	results.sort((a, b) => a.length - b.length || a.localeCompare(b))
-	return results
+	return Array.from(bestByPath.values())
+		.sort((a, b) => b.matchedSegments - a.matchedSegments || a.relDir.length - b.relDir.length || a.relDir.localeCompare(b.relDir))
+		.map(match => match.relDir)
 }
 
-function matchesQuery(relDir, querySegments)
+function matchDirectory(relDir, rawQuerySegments, lowerQuerySegments)
 {
 	const dirSegments = relDir.toLowerCase().split('/')
-	if(dirSegments.length < querySegments.length)
-	{
-		return false
-	}
+	const maxK = Math.min(dirSegments.length, lowerQuerySegments.length)
 
-	const tail = dirSegments.slice(-querySegments.length)
-	const lastIndex = querySegments.length - 1
-
-	for(let i = 0; i < lastIndex; i++)
+	for(let k = maxK; k >= 1; k--)
 	{
-		if(tail[i] !== querySegments[i])
+		const tail = dirSegments.slice(-k)
+		const isFullQuery = k === lowerQuerySegments.length
+
+		let matched = true
+		for(let i = 0; i < k; i++)
 		{
-			return false
+			if(isFullQuery && i === k - 1)
+			{
+				if(!tail[i].startsWith(lowerQuerySegments[i]))
+				{
+					matched = false
+					break
+				}
+			}
+			else if(tail[i] !== lowerQuerySegments[i])
+			{
+				matched = false
+				break
+			}
+		}
+
+		if(matched)
+		{
+			const remaining = rawQuerySegments.slice(k)
+			const candidateDir = remaining.length > 0
+				? `${relDir}/${remaining.join('/')}`
+				: relDir
+
+			return {
+				relDir: candidateDir,
+				matchedSegments: k
+			}
 		}
 	}
 
-	return tail[lastIndex].startsWith(querySegments[lastIndex])
+	return null
 }
 
 async function createAndOpen(targetPath, isDirOnly)
