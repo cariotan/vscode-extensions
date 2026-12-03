@@ -168,6 +168,24 @@ function readExtensionsManifest(manifestPath, extensionsDir)
 	}
 }
 
+function isBuiltinExtension(ext)
+{
+	if(ext.packageJSON?.isBuiltin)
+	{
+		return true
+	}
+	if(vscode.env.appRoot && ext.extensionPath)
+	{
+		const appRoot = path.resolve(vscode.env.appRoot).toLowerCase()
+		const extPath = path.resolve(ext.extensionPath).toLowerCase()
+		if(extPath === appRoot || extPath.startsWith(appRoot + path.sep))
+		{
+			return true
+		}
+	}
+	return false
+}
+
 function getInstalledExtensions(context)
 {
 	const installed = new Map()
@@ -182,6 +200,10 @@ function getInstalledExtensions(context)
 
 	for(const ext of vscode.extensions.all)
 	{
+		if(isBuiltinExtension(ext))
+		{
+			continue
+		}
 		if(ext.packageJSON?.version)
 		{
 			record(ext.id.toLowerCase(), ext.packageJSON.version)
@@ -276,40 +298,100 @@ async function updateLocalExtensions(context)
 		}
 	}
 
+	if(latestById.size === 0)
+	{
+		vscode.window.showInformationMessage('No valid .vsix files found in the configured folder')
+		return
+	}
+
 	const installed = getInstalledExtensions(context)
+	const selfId = context?.extension?.id?.toLowerCase()
+
+	const toUninstall = []
+	for(const id of installed.keys())
+	{
+		if(!latestById.has(id) && id !== selfId)
+		{
+			toUninstall.push(id)
+		}
+	}
 
 	const updated = []
+	const uninstalled = []
+	const failed = []
+
 	await vscode.window.withProgress(
 		{
 			location: vscode.ProgressLocation.Notification,
-			title: 'Checking local extensions...'
+			title: 'Syncing local extensions...'
 		},
 		async progress =>
 		{
 			for(const [id, meta] of latestById)
 			{
 				const currVer = installed.get(id)
-				if(!currVer || isNewer(meta.version, currVer))
+				if(currVer === meta.version)
 				{
-					progress.report({ message: `Installing ${id} v${meta.version}` })
+					continue
+				}
+				progress.report({ message: `Installing ${id} v${meta.version}` })
+				try
+				{
 					await vscode.commands.executeCommand(
 						'workbench.extensions.installExtension',
 						vscode.Uri.file(meta.filePath)
 					)
 					updated.push(`${id} (${currVer || 'new'} -> ${meta.version})`)
 				}
+				catch(err)
+				{
+					console.error(`Failed to install ${id}:`, err)
+					failed.push(`install ${id}`)
+				}
+			}
+
+			for(const id of toUninstall)
+			{
+				progress.report({ message: `Uninstalling ${id}` })
+				try
+				{
+					await vscode.commands.executeCommand(
+						'workbench.extensions.uninstallExtension',
+						id
+					)
+					uninstalled.push(id)
+				}
+				catch(err)
+				{
+					console.error(`Failed to uninstall ${id}:`, err)
+					failed.push(`uninstall ${id}`)
+				}
 			}
 		}
 	)
 
-	if(updated.length === 0)
+	const summaryParts = []
+	if(updated.length > 0)
 	{
-		vscode.window.showInformationMessage('All local extensions are up to date')
+		summaryParts.push(`Installed ${updated.length}: ${updated.join(', ')}`)
+	}
+	if(uninstalled.length > 0)
+	{
+		summaryParts.push(`Uninstalled ${uninstalled.length}: ${uninstalled.join(', ')}`)
+	}
+	if(failed.length > 0)
+	{
+		summaryParts.push(`Failed ${failed.length}: ${failed.join(', ')}`)
+	}
+
+	if(summaryParts.length === 0)
+	{
+		vscode.window.showInformationMessage('No extension changes were made')
 		return
 	}
 
 	const choice = await vscode.window.showInformationMessage(
-		`Updated ${updated.length} extension(s): ${updated.join(', ')}`,
+		summaryParts.join(' | '),
 		'Reload Window'
 	)
 	if(choice === 'Reload Window')
