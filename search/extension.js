@@ -37,49 +37,121 @@ function getSymbolInfo(kind)
 	return SYMBOL_KIND_MAP[kind] || { name: 'Symbol', icon: 'symbol-misc' }
 }
 
-function getRipgrepPath()
+let cachedRgPathPromise = null
+
+function getRipgrepPathAsync()
 {
-	const exe = process.platform === 'win32' ? 'rg.exe' : 'rg'
-	const possiblePaths = [
-		path.join(vscode.env.appRoot, 'node_modules', '@vscode', 'ripgrep', 'bin', exe),
-		path.join(vscode.env.appRoot, 'node_modules.asar.unpacked', '@vscode', 'ripgrep', 'bin', exe),
-		path.join(vscode.env.appRoot, 'node_modules', 'vscode-ripgrep', 'bin', exe),
-		path.join(vscode.env.appRoot, 'node_modules.asar.unpacked', 'vscode-ripgrep', 'bin', exe)
-	]
-	for(const p of possiblePaths)
+	if(cachedRgPathPromise) return cachedRgPathPromise
+
+	cachedRgPathPromise = (async () =>
 	{
-		if(fs.existsSync(p)) return p
-	}
-	return null
+		const exe = process.platform === 'win32' ? 'rg.exe' : 'rg'
+		const possiblePaths = [
+			path.join(vscode.env.appRoot, 'node_modules', '@vscode', 'ripgrep', 'bin', exe),
+			path.join(vscode.env.appRoot, 'node_modules.asar.unpacked', '@vscode', 'ripgrep', 'bin', exe),
+			path.join(vscode.env.appRoot, 'node_modules', 'vscode-ripgrep', 'bin', exe),
+			path.join(vscode.env.appRoot, 'node_modules.asar.unpacked', 'vscode-ripgrep', 'bin', exe)
+		]
+		for(const p of possiblePaths)
+		{
+			try
+			{
+				await fs.promises.access(p)
+				return p
+			}
+			catch
+			{
+				// Try next candidate
+			}
+		}
+		return null
+	})()
+
+	return cachedRgPathPromise
 }
 
 function getVersionNumber(filePath)
 {
 	const matches = filePath.match(/v(\d+)/gi)
 	if(!matches) return 0
-	const numbers = matches.map(m => parseInt(m.slice(1), 10))
-	return Math.max(...numbers)
+	let max = 0
+	for(let i = 0; i < matches.length; i++)
+	{
+		const n = parseInt(matches[i].slice(1), 10)
+		if(n > max) max = n
+	}
+	return max
+}
+
+function createFileEntry(fsPath, relativePath, uri = null)
+{
+	const lastSlash = relativePath.lastIndexOf('/')
+	const fileName = lastSlash !== -1 ? relativePath.slice(lastSlash + 1) : relativePath
+	const lowerRelativePath = relativePath.toLowerCase()
+	const lowerFileName = fileName.toLowerCase()
+	const lastDot = lowerFileName.lastIndexOf('.')
+	const ext = lastDot !== -1 ? lowerFileName.slice(lastDot) : ''
+
+	return {
+		uri,
+		fsPath,
+		relativePath,
+		fileName,
+		lowerFileName,
+		lowerRelativePath,
+		version: getVersionNumber(relativePath),
+		ext
+	}
+}
+
+function getEntryUri(entry)
+{
+	if(!entry.uri)
+	{
+		entry.uri = vscode.Uri.file(entry.fsPath)
+	}
+	return entry.uri
 }
 
 function processUri(uri)
 {
-	const relativePath = vscode.workspace.asRelativePath(uri)
-	const parts = relativePath.split('/')
-	const fileName = parts.pop() || relativePath
+	const relativePath = vscode.workspace.asRelativePath(uri).replace(/\\/g, '/')
+	return createFileEntry(uri.fsPath, relativePath, uri)
+}
 
-	const pathLower = uri.path.toLowerCase()
-	const lastDot = pathLower.lastIndexOf('.')
-	const ext = lastDot !== -1 ? pathLower.substring(lastDot) : ''
+function listFilesWithRipgrep(rgPath, rootPath, excludePatterns)
+{
+	return new Promise((resolve, reject) =>
+	{
+		const args = ['--files']
+		for(const pattern of excludePatterns)
+		{
+			args.push('-g', `!${pattern}`)
+		}
 
-	return {
-		uri,
-		relativePath,
-		fileName,
-		lowerFileName: fileName.toLowerCase(),
-		lowerRelativePath: relativePath.toLowerCase(),
-		version: getVersionNumber(relativePath),
-		ext
-	}
+		const proc = cp.spawn(rgPath, args, { cwd: rootPath })
+		const chunks = []
+		let failed = false
+
+		proc.stdout.on('data', chunk => chunks.push(chunk))
+		proc.on('error', err =>
+		{
+			failed = true
+			reject(err)
+		})
+		proc.on('close', code =>
+		{
+			if(failed) return
+			if(code !== 0 && code !== 1)
+			{
+				reject(new Error(`ripgrep exited with code ${code}`))
+				return
+			}
+			const output = Buffer.concat(chunks).toString('utf8')
+			const lines = output.length > 0 ? output.split(/\r?\n/) : []
+			resolve(lines)
+		})
+	})
 }
 
 // Fallback search in case ripgrep fails or isn't found
@@ -93,7 +165,7 @@ async function fallbackTextSearch(filesData, query, maxResults = 100)
 		if(results.length >= maxResults) break
 		try
 		{
-			const content = await fs.promises.readFile(file.uri.fsPath, 'utf8')
+			const content = await fs.promises.readFile(file.fsPath, 'utf8')
 			// Skip binary files
 			if(content.includes('\0')) continue
 
@@ -111,7 +183,7 @@ async function fallbackTextSearch(filesData, query, maxResults = 100)
 						description: `${file.relativePath}:${i + 1}`,
 						alwaysShow: true,
 						textMatchData: {
-							uri: file.uri,
+							uri: getEntryUri(file),
 							line: i,
 							col: col,
 							len: query.length
@@ -131,48 +203,211 @@ async function fallbackTextSearch(filesData, query, maxResults = 100)
 
 function activate(context)
 {
+	let cachedFilesMap = new Map()
 	let cachedFilesData = []
-	const rgPath = getRipgrepPath()
+	let rgPath = null
+	let isIndexing = false
+	let backgroundInitialized = false
+	let activeQuickPickRefresh = null
 
-	function refreshFiles()
+	const cacheFilePath = context.storageUri
+		? path.join(context.storageUri.fsPath, 'files-cache.json')
+		: null
+
+	function notifyActiveQuickPick()
 	{
-		const config = vscode.workspace.getConfiguration('customSearch')
-		const excludePatterns = config.get('excludePatterns', [])
-
-		const excludeGlob = excludePatterns.length > 0 ? `{${excludePatterns.join(',')}}` : null
-
-		vscode.workspace.findFiles('**/*', excludeGlob).then(files =>
+		if(activeQuickPickRefresh)
 		{
-			cachedFilesData = files.map(processUri)
-		})
+			activeQuickPickRefresh()
+		}
 	}
 
-	refreshFiles()
-
-	const watcher = vscode.workspace.createFileSystemWatcher('**/*')
-	watcher.onDidCreate(uri =>
+	function setCachedFiles(entries)
 	{
-		const relativePath = vscode.workspace.asRelativePath(uri)
-
-		if(relativePath.includes('/bin/') || relativePath.includes('/obj/') || relativePath.includes('node_modules'))
+		const map = new Map()
+		for(let i = 0; i < entries.length; i++)
 		{
-			return
+			map.set(entries[i].fsPath, entries[i])
+		}
+		cachedFilesMap = map
+		cachedFilesData = entries
+		notifyActiveQuickPick()
+	}
+
+	async function hydrateFromDiskCache()
+	{
+		if(!cacheFilePath) return
+		const folders = vscode.workspace.workspaceFolders
+		if(!folders || folders.length === 0) return
+
+		try
+		{
+			const raw = await fs.promises.readFile(cacheFilePath, 'utf8')
+			const parsed = JSON.parse(raw)
+			const currentRoots = folders.map(f => f.uri.fsPath)
+
+			if(
+				!parsed ||
+				!Array.isArray(parsed.roots) ||
+				!Array.isArray(parsed.files) ||
+				parsed.roots.length !== currentRoots.length ||
+				parsed.roots.some((r, idx) => r !== currentRoots[idx])
+			)
+			{
+				return
+			}
+
+			// Only hydrate if a fresh scan hasn't already populated newer data
+			if(cachedFilesData.length > 0) return
+
+			const entries = new Array(parsed.files.length)
+			for(let i = 0; i < parsed.files.length; i++)
+			{
+				const [fsPath, relativePath] = parsed.files[i]
+				entries[i] = createFileEntry(fsPath, relativePath)
+			}
+			setCachedFiles(entries)
+		}
+		catch
+		{
+			// Cache miss or corrupt cache is harmless
+		}
+	}
+
+	async function saveDiskCache(entries)
+	{
+		if(!cacheFilePath) return
+		const folders = vscode.workspace.workspaceFolders
+		if(!folders || folders.length === 0) return
+
+		try
+		{
+			await fs.promises.mkdir(path.dirname(cacheFilePath), { recursive: true })
+			const payload = {
+				roots: folders.map(f => f.uri.fsPath),
+				files: entries.map(e => [e.fsPath, e.relativePath])
+			}
+			await fs.promises.writeFile(cacheFilePath, JSON.stringify(payload), 'utf8')
+		}
+		catch
+		{
+			// Ignore cache write errors
+		}
+	}
+
+	async function refreshFiles()
+	{
+		isIndexing = true
+		const config = vscode.workspace.getConfiguration('customSearch')
+		const excludePatterns = config.get('excludePatterns', [])
+		const folders = vscode.workspace.workspaceFolders
+
+		try
+		{
+			if(!rgPath)
+			{
+				rgPath = await getRipgrepPathAsync()
+			}
+
+			const canUseRipgrep = rgPath && folders && folders.length > 0 && folders.every(f => f.uri.scheme === 'file')
+
+			if(canUseRipgrep)
+			{
+				const isMultiRoot = folders.length > 1
+				const folderResults = await Promise.all(
+					folders.map(async folder =>
+					{
+						const rootPath = folder.uri.fsPath
+						const lines = await listFilesWithRipgrep(rgPath, rootPath, excludePatterns)
+						const prefix = isMultiRoot ? `${folder.name}/` : ''
+						const entries = []
+						for(let i = 0; i < lines.length; i++)
+						{
+							const rawLine = lines[i]
+							if(!rawLine) continue
+							const normalizedRel = rawLine.replace(/\\/g, '/')
+							const relativePath = prefix ? `${prefix}${normalizedRel}` : normalizedRel
+							const fullPath = path.join(rootPath, rawLine)
+							entries.push(createFileEntry(fullPath, relativePath))
+						}
+						return entries
+					})
+				)
+
+				const allEntries = folderResults.length === 1 ? folderResults[0] : folderResults.flat()
+				isIndexing = false
+				setCachedFiles(allEntries)
+				saveDiskCache(allEntries)
+				return
+			}
+		}
+		catch(err)
+		{
+			console.error('[CustomSearch] Ripgrep file scan failed, falling back to findFiles:', err)
 		}
 
-		if(!cachedFilesData.some(f => f.uri.toString() === uri.toString()))
+		try
 		{
-			cachedFilesData.push(processUri(uri))
+			const excludeGlob = excludePatterns.length > 0 ? `{${excludePatterns.join(',')}}` : null
+			const files = await vscode.workspace.findFiles('**/*', excludeGlob)
+			const entries = files.map(processUri)
+			isIndexing = false
+			setCachedFiles(entries)
+			saveDiskCache(entries)
 		}
-	})
-	watcher.onDidDelete(uri =>
-	{
-		cachedFilesData = cachedFilesData.filter(f => f.uri.toString() !== uri.toString())
-	})
+		catch(err)
+		{
+			console.error('[CustomSearch] File scan error:', err)
+			isIndexing = false
+			notifyActiveQuickPick()
+		}
+	}
 
-	context.subscriptions.push(watcher)
-
-	let disposable = vscode.commands.registerCommand('customSearch.start', () =>
+	function initBackground()
 	{
+		if(backgroundInitialized) return
+		backgroundInitialized = true
+
+		// Hydrate warm cache from disk immediately, then refresh in parallel
+		hydrateFromDiskCache()
+		refreshFiles()
+
+		const watcher = vscode.workspace.createFileSystemWatcher('**/*')
+		watcher.onDidCreate(uri =>
+		{
+			const relativePath = vscode.workspace.asRelativePath(uri).replace(/\\/g, '/')
+
+			if(relativePath.includes('/bin/') || relativePath.includes('/obj/') || relativePath.includes('node_modules') || relativePath.includes('/.git/'))
+			{
+				return
+			}
+
+			if(!cachedFilesMap.has(uri.fsPath))
+			{
+				const entry = createFileEntry(uri.fsPath, relativePath, uri)
+				cachedFilesMap.set(uri.fsPath, entry)
+				cachedFilesData.push(entry)
+			}
+		})
+		watcher.onDidDelete(uri =>
+		{
+			if(cachedFilesMap.delete(uri.fsPath))
+			{
+				cachedFilesData = cachedFilesData.filter(f => f.fsPath !== uri.fsPath)
+			}
+		})
+
+		context.subscriptions.push(watcher)
+	}
+
+	// Register command immediately so activate() completes in <1ms
+	const disposable = vscode.commands.registerCommand('customSearch.start', () =>
+	{
+		if(!backgroundInitialized)
+		{
+			initBackground()
+		}
+
 		const quickPick = vscode.window.createQuickPick()
 		quickPick.placeholder = 'Type to search files and symbols, add ? for text, or > for commands...'
 		quickPick.matchOnDescription = true
@@ -188,12 +423,114 @@ function activate(context)
 		const lowPriorityExts = new Set(rawLow.map(e => e.startsWith('.') ? e.toLowerCase() : `.${e.toLowerCase()}`))
 
 		let rgTimeout = null
+		let symbolTimeout = null
+		let symbolCancelSource = null
+		let symbolSearchInFlight = false
 		let currentRgProcess = null
 		let lastFileItems = [] // Stores the last non-empty file search results
+
+		function updateFileResults(value)
+		{
+			const terms = value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+			const rawQueryWithoutSpaces = value.trim().toLowerCase().replace(/\s+/g, '')
+
+			const matched = []
+			for(let i = 0; i < cachedFilesData.length; i++)
+			{
+				const file = cachedFilesData[i]
+				if(terms.length === 0)
+				{
+					matched.push({ file, exactScore: 0 })
+					continue
+				}
+
+				const lowerPath = file.lowerRelativePath
+				let allMatch = true
+				for(let t = 0; t < terms.length; t++)
+				{
+					if(!lowerPath.includes(terms[t]))
+					{
+						allMatch = false
+						break
+					}
+				}
+				if(!allMatch) continue
+
+				const lowerName = file.lowerFileName
+				let exactScore = 1
+				if(lowerName === rawQueryWithoutSpaces) exactScore = 5
+				else if(lowerName.startsWith(rawQueryWithoutSpaces)) exactScore = 4
+				else if(lowerName.includes(rawQueryWithoutSpaces)) exactScore = 3
+				else if(terms.every(term => lowerName.includes(term))) exactScore = 2
+
+				matched.push({ file, exactScore })
+			}
+
+			matched.sort((a, b) =>
+			{
+				if(a.exactScore !== b.exactScore) return b.exactScore - a.exactScore
+
+				const priorityA = highPriorityExts.has(a.file.ext) ? 1 : (lowPriorityExts.has(a.file.ext) ? -1 : 0)
+				const priorityB = highPriorityExts.has(b.file.ext) ? 1 : (lowPriorityExts.has(b.file.ext) ? -1 : 0)
+
+				if(priorityA !== priorityB) return priorityB - priorityA
+				return b.file.version - a.file.version
+			})
+
+			const topFiles = matched.slice(0, 100)
+			const fileItems = topFiles.map(({ file }) => ({
+				label: `$(file) [File] ${file.fileName}`,
+				description: file.relativePath,
+				alwaysShow: true,
+				fileEntry: file
+			}))
+
+			// Keep previous file results if current query yields no file matches
+			if(fileItems.length > 0)
+			{
+				lastFileItems = fileItems
+			}
+			const activeFileItems = fileItems.length > 0 ? fileItems : lastFileItems
+
+			if(activeFileItems.length > 0)
+			{
+				quickPick.items = [
+					{ label: 'Files', kind: vscode.QuickPickItemKind.Separator },
+					...activeFileItems
+				]
+			}
+			else
+			{
+				quickPick.items = []
+			}
+
+			quickPick.busy = (cachedFilesData.length === 0 && isIndexing) || symbolSearchInFlight
+
+			return { terms, rawQueryWithoutSpaces, activeFileItems }
+		}
+
+		activeQuickPickRefresh = () =>
+		{
+			const val = quickPick.value
+			const trimmed = val.trim()
+			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>'))
+			{
+				return
+			}
+			updateFileResults(val)
+		}
 
 		quickPick.onDidChangeValue(async (value) =>
 		{
 			if(rgTimeout) clearTimeout(rgTimeout)
+			if(symbolTimeout) clearTimeout(symbolTimeout)
+			if(symbolCancelSource)
+			{
+				symbolCancelSource.cancel()
+				symbolCancelSource.dispose()
+				symbolCancelSource = null
+			}
+			symbolSearchInFlight = false
 			if(currentRgProcess)
 			{
 				currentRgProcess.kill()
@@ -229,6 +566,11 @@ function activate(context)
 
 				rgTimeout = setTimeout(async () =>
 				{
+					if(!rgPath)
+					{
+						rgPath = await getRipgrepPathAsync()
+					}
+
 					// If ripgrep binary wasn't found, use the Node fallback immediately
 					if(!rgPath)
 					{
@@ -335,157 +677,109 @@ function activate(context)
 			}
 			// --- END: ? Text Search Mode ---
 
-			const terms = value.trim().toLowerCase().split(/\s+/).filter(Boolean)
-			const rawQueryWithoutSpaces = value.trim().toLowerCase().replace(/\s+/g, '')
+			// 1. Process files immediately
+			const { terms, rawQueryWithoutSpaces, activeFileItems } = updateFileResults(value)
 
-			// 1. Process files with space-separated substring matching
-			const filteredFiles = cachedFilesData
-				.map(file =>
-				{
-					if(terms.length === 0) return { ...file, matched: true, exactScore: 0 }
-
-					const lowerName = file.lowerFileName
-					const lowerPath = file.lowerRelativePath
-
-					// Every space-separated word must appear in the file name or relative path
-					const allTermsMatch = terms.every(term => lowerPath.includes(term))
-					if(!allTermsMatch) return { ...file, matched: false }
-
-					let exactScore = 0
-					if(lowerName === rawQueryWithoutSpaces) exactScore = 5
-					else if(lowerName.startsWith(rawQueryWithoutSpaces)) exactScore = 4
-					else if(lowerName.includes(rawQueryWithoutSpaces)) exactScore = 3
-					else if(terms.every(term => lowerName.includes(term))) exactScore = 2
-					else exactScore = 1
-
-					return { ...file, matched: true, exactScore }
-				})
-				.filter(f => f.matched)
-				.sort((a, b) =>
-				{
-					if(a.exactScore !== b.exactScore) return b.exactScore - a.exactScore
-
-					const priorityA = highPriorityExts.has(a.ext) ? 1 : (lowPriorityExts.has(a.ext) ? -1 : 0)
-					const priorityB = highPriorityExts.has(b.ext) ? 1 : (lowPriorityExts.has(b.ext) ? -1 : 0)
-
-					if(priorityA !== priorityB) return priorityB - priorityA
-					return b.version - a.version
-				})
-				.slice(0, 100)
-
-			const fileItems = filteredFiles.map(file => ({
-				label: `$(file) [File] ${file.fileName}`,
-				description: file.relativePath,
-				alwaysShow: true,
-				fileUri: file.uri
-			}))
-
-			// Keep previous file results if current query yields no file matches
-			if(fileItems.length > 0)
-			{
-				lastFileItems = fileItems
-			}
-			const activeFileItems = fileItems.length > 0 ? fileItems : lastFileItems
-
-			if(activeFileItems.length > 0)
-			{
-				quickPick.items = [
-					{ label: 'Files', kind: vscode.QuickPickItemKind.Separator },
-					...activeFileItems
-				]
-			}
-			else
-			{
-				quickPick.items = []
-			}
-
-			// 2. Fetch and apply the same scoring logic to symbols
+			// 2. Fetch and apply the same scoring logic to symbols (debounced)
 			if(terms.length > 0)
 			{
+				symbolSearchInFlight = true
 				quickPick.busy = true
-				try
+				symbolTimeout = setTimeout(async () =>
 				{
-					const providerQuery = terms[0] || ''
-					const symbols = await vscode.commands.executeCommand(
-						'vscode.executeWorkspaceSymbolProvider',
-						providerQuery
-					)
+					const cancelSource = new vscode.CancellationTokenSource()
+					symbolCancelSource = cancelSource
 
-					if(symbols && symbols.length > 0)
+					try
 					{
-						const filteredSymbols = symbols
-							.map(sym =>
+						const providerQuery = terms[0] || ''
+						const symbols = await vscode.commands.executeCommand(
+							'vscode.executeWorkspaceSymbolProvider',
+							providerQuery
+						)
+
+						if(cancelSource.token.isCancellationRequested || quickPick.value !== value)
+						{
+							return
+						}
+
+						if(symbols && symbols.length > 0)
+						{
+							const filteredSymbols = symbols
+								.map(sym =>
+								{
+									const relativePath = vscode.workspace.asRelativePath(sym.location.uri)
+									const lowerName = sym.name.toLowerCase()
+									const searchableTarget = `${lowerName} ${(sym.containerName || '').toLowerCase()} ${relativePath.toLowerCase()}`
+
+									const allTermsMatch = terms.every(term => searchableTarget.includes(term))
+									if(!allTermsMatch) return { sym, matched: false }
+
+									let exactScore = 0
+									if(lowerName === rawQueryWithoutSpaces) exactScore = 5
+									else if(lowerName.startsWith(rawQueryWithoutSpaces)) exactScore = 4
+									else if(lowerName.includes(rawQueryWithoutSpaces)) exactScore = 3
+									else if(terms.every(term => lowerName.includes(term))) exactScore = 2
+									else exactScore = 1
+
+									return {
+										sym,
+										relativePath,
+										exactScore,
+										matched: true
+									}
+								})
+								.filter(item => item.matched)
+								.sort((a, b) =>
+								{
+									if(a.exactScore !== b.exactScore) return b.exactScore - a.exactScore
+
+									return getVersionNumber(b.relativePath) - getVersionNumber(a.relativePath)
+								})
+								.slice(0, 100)
+
+							const symbolItems = filteredSymbols.map(item =>
 							{
-								const relativePath = vscode.workspace.asRelativePath(sym.location.uri)
-								const lowerName = sym.name.toLowerCase()
-								const searchableTarget = `${lowerName} ${(sym.containerName || '').toLowerCase()} ${relativePath.toLowerCase()}`
-
-								const allTermsMatch = terms.every(term => searchableTarget.includes(term))
-								if(!allTermsMatch) return { sym, matched: false }
-
-								let exactScore = 0
-								if(lowerName === rawQueryWithoutSpaces) exactScore = 5
-								else if(lowerName.startsWith(rawQueryWithoutSpaces)) exactScore = 4
-								else if(lowerName.includes(rawQueryWithoutSpaces)) exactScore = 3
-								else if(terms.every(term => lowerName.includes(term))) exactScore = 2
-								else exactScore = 1
-
+								const symInfo = getSymbolInfo(item.sym.kind)
 								return {
-									sym,
-									relativePath,
-									exactScore,
-									matched: true
+									label: `$(${symInfo.icon}) [${symInfo.name}] ${item.sym.name}`,
+									description: item.relativePath,
+									detail: item.sym.containerName,
+									alwaysShow: true,
+									symbolData: item.sym
 								}
 							})
-							.filter(item => item.matched)
-							.sort((a, b) =>
-							{
-								if(a.exactScore !== b.exactScore) return b.exactScore - a.exactScore
 
-								return getVersionNumber(b.relativePath) - getVersionNumber(a.relativePath)
-							})
-							.slice(0, 100)
-
-						const symbolItems = filteredSymbols.map(item =>
-						{
-							const symInfo = getSymbolInfo(item.sym.kind)
-							return {
-								label: `$(${symInfo.icon}) [${symInfo.name}] ${item.sym.name}`,
-								description: item.relativePath,
-								detail: item.sym.containerName,
-								alwaysShow: true,
-								symbolData: item.sym
-							}
-						})
-
-						if(quickPick.value === value)
-						{
-							const combined = []
-							if(symbolItems.length > 0)
+							if(quickPick.value === value)
 							{
-								combined.push({ label: 'Symbols', kind: vscode.QuickPickItemKind.Separator })
-								combined.push(...symbolItems)
+								const combined = []
+								if(symbolItems.length > 0)
+								{
+									combined.push({ label: 'Symbols', kind: vscode.QuickPickItemKind.Separator })
+									combined.push(...symbolItems)
+								}
+								if(activeFileItems.length > 0)
+								{
+									combined.push({ label: 'Files', kind: vscode.QuickPickItemKind.Separator })
+									combined.push(...activeFileItems)
+								}
+								quickPick.items = combined
 							}
-							if(activeFileItems.length > 0)
-							{
-								combined.push({ label: 'Files', kind: vscode.QuickPickItemKind.Separator })
-								combined.push(...activeFileItems)
-							}
-							quickPick.items = combined
 						}
 					}
-				}
-				catch(err)
-				{
-					console.error('[CustomSearch] Symbol search error:', err)
-				}
-				finally
-				{
-					if(quickPick.value === value)
+					catch(err)
 					{
-						quickPick.busy = false
+						console.error('[CustomSearch] Symbol search error:', err)
 					}
-				}
+					finally
+					{
+						if(quickPick.value === value)
+						{
+							symbolSearchInFlight = false
+							quickPick.busy = cachedFilesData.length === 0 && isIndexing
+						}
+					}
+				}, 120)
 			}
 		})
 
@@ -496,9 +790,9 @@ function activate(context)
 
 			if(!selection) return
 
-			if(selection.fileUri)
+			if(selection.fileEntry)
 			{
-				const doc = await vscode.workspace.openTextDocument(selection.fileUri)
+				const doc = await vscode.workspace.openTextDocument(getEntryUri(selection.fileEntry))
 				await vscode.window.showTextDocument(doc)
 			}
 			else if(selection.symbolData)
@@ -523,14 +817,30 @@ function activate(context)
 
 		quickPick.onDidHide(() =>
 		{
+			activeQuickPickRefresh = null
 			if(rgTimeout) clearTimeout(rgTimeout)
+			if(symbolTimeout) clearTimeout(symbolTimeout)
+			if(symbolCancelSource)
+			{
+				symbolCancelSource.cancel()
+				symbolCancelSource.dispose()
+			}
 			if(currentRgProcess) currentRgProcess.kill()
 			quickPick.dispose()
 		})
+
+		if(cachedFilesData.length === 0 && isIndexing)
+		{
+			quickPick.busy = true
+		}
+
 		quickPick.show()
 	})
 
 	context.subscriptions.push(disposable)
+
+	// Defer background initialization so activate() returns immediately
+	setImmediate(initBackground)
 }
 
 function deactivate()
