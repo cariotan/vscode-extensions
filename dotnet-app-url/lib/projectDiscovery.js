@@ -228,6 +228,7 @@ function readLaunchConfigUrls(projectDir, options = {})
 					urls: resolved.urls,
 					projectName,
 					profileName: resolved.profileName,
+					launchUrl: resolved.launchUrl || null,
 					source: 'launchSettings.json'
 				};
 			}

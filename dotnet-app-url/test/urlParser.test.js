@@ -10,7 +10,10 @@ const {
 	splitApplicationUrls,
 	extractListeningUrlsFromOutput,
 	extractProjectHintFromWatchOutput,
+	consumeCompleteLines,
+	getDotnetCommandKind,
 	isDotnetWatchCommand,
+	isDotnetRunOrWatchCommand,
 	extractHintsFromArgs,
 	resolveUrlsFromLaunchSettings,
 	resolveUrlsFromAppSettings,
@@ -164,4 +167,46 @@ test('extractProjectHintFromWatchOutput extracts Building .csproj and Launched .
 		'C:\\Dev\\MyApp\\bin\\Debug\\net10.0\\MyApp.dll'
 	);
 	assert.equal(extractProjectHintFromWatchOutput('dotnet watch 🔥 Hot reload enabled.'), null);
+});
+
+test('getDotnetCommandKind and isDotnetRunOrWatchCommand detect both watch and run', () =>
+{
+	assert.equal(getDotnetCommandKind('dotnet watch'), 'watch');
+	assert.equal(getDotnetCommandKind('dotnet run --launch-profile https'), 'run');
+	assert.equal(getDotnetCommandKind('dotnet build'), null);
+	assert.equal(isDotnetRunOrWatchCommand('dotnet run'), true);
+	assert.equal(isDotnetRunOrWatchCommand('dotnet watch'), true);
+	assert.equal(isDotnetRunOrWatchCommand('dotnet test'), false);
+});
+
+test('consumeCompleteLines splits complete lines and preserves trailing partial chunk', () =>
+{
+	const first = consumeCompleteLines('info: Starting\nNow listening on: http://localhost:50');
+	assert.deepEqual(first.lines, ['info: Starting']);
+	assert.equal(first.remainder, 'Now listening on: http://localhost:50');
+
+	const second = consumeCompleteLines(`${first.remainder}00\r\nApplication started.\n`);
+	assert.deepEqual(second.lines, ['Now listening on: http://localhost:5000', 'Application started.']);
+	assert.equal(second.remainder, '');
+});
+
+test('resolveUrlsFromLaunchSettings supports DOTNET_URLS and launchUrl', () =>
+{
+	const ls = {
+		profiles: {
+			api: {
+				commandName: 'Project',
+				launchUrl: 'swagger',
+				environmentVariables: {
+					DOTNET_URLS: 'https://localhost:7200'
+				}
+			}
+		}
+	};
+
+	assert.deepEqual(resolveUrlsFromLaunchSettings(ls, 'api'), {
+		urls: ['https://localhost:7200'],
+		profileName: 'api',
+		launchUrl: 'swagger'
+	});
 });

@@ -5,13 +5,15 @@ const path = require('path');
 const {
 	extractListeningUrlsFromOutput,
 	extractProjectHintFromWatchOutput,
+	consumeCompleteLines,
 	extractHintsFromArgs,
-	isDotnetWatchCommand,
+	getDotnetCommandKind,
 	pickPreferredUrl,
 	isCSharpDebugType
 } = require('./lib/urlParser');
 const { resolveProjectDir, readLaunchConfigUrls } = require('./lib/projectDiscovery');
 const { findDotnetWatchProcesses } = require('./lib/processWatcher');
+const { filterReadyUrls } = require('./lib/urlProbe');
 const { SessionManager } = require('./lib/sessionManager');
 
 /**
@@ -23,11 +25,17 @@ function activate(context)
 	const sessionManager = new SessionManager();
 	let statusBarItem = createStatusBarItem();
 	let pollTimer = null;
+	let probeTimer = null;
 	let isPolling = false;
+	let isProbing = false;
+	let probeRequestedAgain = false;
 	let shellExecCounter = 0;
+	let taskExecCounter = 0;
 
 	/** @type {WeakMap<object, string>} */
 	const shellExecutionIds = new WeakMap();
+	/** @type {WeakMap<object, string>} */
+	const taskExecutionIds = new WeakMap();
 
 	function getConfig()
 	{
@@ -48,6 +56,19 @@ function activate(context)
 		return item;
 	}
 
+	function formatSessionKind(kind, short = false)
+	{
+		if(kind === 'debug')
+		{
+			return short ? 'Debug' : 'C# Debug';
+		}
+		if(kind === 'run')
+		{
+			return short ? 'run' : 'dotnet run';
+		}
+		return short ? 'watch' : 'dotnet watch';
+	}
+
 	function getWorkspaceFolderPaths()
 	{
 		return (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
@@ -60,7 +81,7 @@ function activate(context)
 
 	function updateStatusBar()
 	{
-		const sessions = sessionManager.getSessionsWithUrls();
+		const sessions = sessionManager.getReadySessions();
 		const preferHttps = Boolean(getConfig().get('preferHttps', true));
 
 		if(sessions.length === 0)
@@ -81,7 +102,7 @@ function activate(context)
 
 			statusBarItem.text = `$(globe) ${primaryUrl}`;
 			const md = new vscode.MarkdownString('', true);
-			md.appendMarkdown(`**${s.label}** (${s.kind === 'debug' ? 'C# Debug' : 'dotnet watch'})\n\n`);
+			md.appendMarkdown(`**${s.label}** (${formatSessionKind(s.kind)})\n\n`);
 			for(const u of s.urls)
 			{
 				md.appendMarkdown(`- ${u}\n`);
@@ -100,7 +121,7 @@ function activate(context)
 		for(const s of sessions)
 		{
 			const u = pickPreferredUrl(s.urls, preferHttps);
-			md.appendMarkdown(`- **${s.label}** (${s.kind === 'debug' ? 'Debug' : 'watch'}): ${u}\n`);
+			md.appendMarkdown(`- **${s.label}** (${formatSessionKind(s.kind, true)}): ${u}\n`);
 		}
 		if(firstUrl)
 		{
@@ -109,6 +130,91 @@ function activate(context)
 		statusBarItem.tooltip = md;
 		statusBarItem.command = 'dotnetAppUrl.open';
 		statusBarItem.show();
+	}
+
+	function clearProbeTimer()
+	{
+		if(probeTimer)
+		{
+			clearTimeout(probeTimer);
+			probeTimer = null;
+		}
+	}
+
+	function scheduleNextProbe()
+	{
+		clearProbeTimer();
+		const candidateSessions = sessionManager.getSessionsWithUrls();
+		if(candidateSessions.length === 0)
+		{
+			return;
+		}
+
+		const hasUnready = candidateSessions.some((s) => s.readyUrls.length === 0);
+		const delayMs = hasUnready ? 500 : 2500;
+		probeTimer = setTimeout(() =>
+		{
+			probeTimer = null;
+			probeSessionsReadiness();
+		}, delayMs);
+	}
+
+	async function probeSessionsReadiness()
+	{
+		if(isProbing)
+		{
+			probeRequestedAgain = true;
+			return;
+		}
+
+		const candidateSessions = sessionManager.getSessionsWithUrls();
+		if(candidateSessions.length === 0)
+		{
+			clearProbeTimer();
+			return;
+		}
+
+		isProbing = true;
+		try
+		{
+			await Promise.all(
+				candidateSessions.map(async (session) =>
+				{
+					const ready = await filterReadyUrls(session.urls, 400);
+					const prevReady = session.readyUrls || [];
+					const changed = ready.length !== prevReady.length
+						|| ready.some((u, idx) => u !== prevReady[idx]);
+					if(changed)
+					{
+						log(`Readiness changed (${session.id}): ${JSON.stringify(ready)}`);
+					}
+					sessionManager.setReadyUrls(session.id, ready);
+				})
+			);
+		}
+		catch (err)
+		{
+			log(`Readiness probe error: ${err && err.message ? err.message : err}`);
+		}
+		finally
+		{
+			isProbing = false;
+			if(probeRequestedAgain)
+			{
+				probeRequestedAgain = false;
+				probeSessionsReadiness();
+			}
+			else
+			{
+				scheduleNextProbe();
+			}
+		}
+	}
+
+	function triggerReadinessProbe()
+	{
+		clearProbeTimer();
+		probeSessionsReadiness();
 	}
 
 	async function openUrl(url)
@@ -128,10 +234,11 @@ function activate(context)
 
 		for(const s of sessions)
 		{
+			const preferred = pickPreferredUrl(s.urls, preferHttps);
 			const ordered = [...s.urls].sort((a, b) =>
 			{
-				const aPref = a === pickPreferredUrl(s.urls, preferHttps) ? -1 : 0;
-				const bPref = b === pickPreferredUrl(s.urls, preferHttps) ? -1 : 0;
+				const aPref = a === preferred ? -1 : 0;
+				const bPref = b === preferred ? -1 : 0;
 				return aPref - bPref;
 			});
 			for(const url of ordered)
@@ -139,7 +246,7 @@ function activate(context)
 				items.push({
 					label: `$(globe) ${url}`,
 					description: s.label,
-					detail: `${s.kind === 'debug' ? 'C# Debug' : 'dotnet watch'}${s.urlSource ? ` • ${s.urlSource}` : ''}`,
+					detail: `${formatSessionKind(s.kind)}${s.urlSource ? ` • ${s.urlSource}` : ''}`,
 					url
 				});
 			}
@@ -147,7 +254,7 @@ function activate(context)
 
 		if(items.length === 0)
 		{
-			vscode.window.showInformationMessage('No active .NET application URLs detected.');
+			vscode.window.showInformationMessage('No ready .NET application URLs detected.');
 			return;
 		}
 
@@ -197,8 +304,10 @@ function activate(context)
 			label,
 			projectDir,
 			configUrls: configResult.urls,
+			launchUrl: configResult.launchUrl || null,
 			urlSource: configResult.source
 		});
+		triggerReadinessProbe();
 	}
 
 	function createDebugAdapterTracker(session)
@@ -225,16 +334,18 @@ function activate(context)
 				}
 
 				lineBuffer += text;
-				const urls = extractListeningUrlsFromOutput(lineBuffer);
-				if(urls.length > 0)
-				{
-					log(`Debug runtime URLs detected (${id}): ${JSON.stringify(urls)}`);
-					sessionManager.addRuntimeUrls(id, urls, false);
-				}
+				const { lines, remainder } = consumeCompleteLines(lineBuffer);
+				lineBuffer = remainder.length > 4096 ? remainder.slice(-2048) : remainder;
 
-				if(lineBuffer.length > 8192)
+				if(lines.length > 0)
 				{
-					lineBuffer = lineBuffer.slice(-2048);
+					const urls = extractListeningUrlsFromOutput(lines.join('\n'));
+					if(urls.length > 0)
+					{
+						log(`Debug runtime URLs detected (${id}): ${JSON.stringify(urls)}`);
+						sessionManager.addRuntimeUrls(id, urls, false);
+						triggerReadinessProbe();
+					}
 				}
 			}
 		};
@@ -245,7 +356,8 @@ function activate(context)
 		const execution = event && event.execution;
 		const terminal = event && event.terminal;
 		const commandLine = execution && execution.commandLine && execution.commandLine.value;
-		if(!commandLine || !isDotnetWatchCommand(commandLine))
+		const cmdKind = getDotnetCommandKind(commandLine);
+		if(!commandLine || !cmdKind)
 		{
 			return;
 		}
@@ -274,25 +386,27 @@ function activate(context)
 			? await terminal.processId.catch(() => null)
 			: null;
 
-		const label = configResult.projectName || (terminal && terminal.name) || 'dotnet watch';
-		log(`Shell dotnet watch started: ${label} (${id}), cmd="${commandLine}", projectDir=${projectDir || 'unknown'}, configUrls=${JSON.stringify(configResult.urls)}`);
+		const label = configResult.projectName || (terminal && terminal.name) || `dotnet ${cmdKind}`;
+		log(`Shell dotnet ${cmdKind} started: ${label} (${id}), cmd="${commandLine}", projectDir=${projectDir || 'unknown'}, configUrls=${JSON.stringify(configResult.urls)}`);
 
 		sessionManager.upsertSession(id, {
-			kind: 'watch',
+			kind: cmdKind,
 			source: 'shell',
 			label,
 			projectDir,
 			pid,
 			configUrls: configResult.urls,
+			launchUrl: configResult.launchUrl || null,
 			urlSource: configResult.source
 		});
+		triggerReadinessProbe();
 
 		if(typeof execution.read === 'function')
 		{
 			(async () =>
 			{
 				let buffer = '';
-				let sawHotReloadRestart = false;
+				let sawRestart = false;
 				let resolvedDir = projectDir;
 				try
 				{
@@ -303,54 +417,58 @@ function activate(context)
 							continue;
 						}
 						buffer += chunk;
+						const { lines, remainder } = consumeCompleteLines(buffer);
+						buffer = remainder.length > 4096 ? remainder.slice(-2048) : remainder;
 
-						if(!resolvedDir)
+						for(const line of lines)
 						{
-							const outputHint = extractProjectHintFromWatchOutput(buffer);
-							if(outputHint)
+							if(!resolvedDir)
 							{
-								const foundDir = resolveProjectDir({
-									cwd,
-									projectHint: outputHint,
-									program: outputHint,
-									workspaceFolders: getWorkspaceFolderPaths()
-								});
-								if(foundDir)
+								const outputHint = extractProjectHintFromWatchOutput(line);
+								if(outputHint)
 								{
-									resolvedDir = foundDir;
-									const discovered = readLaunchConfigUrls(resolvedDir, {
-										profileName: hints.profileName,
-										cliUrls: hints.urls
+									const foundDir = resolveProjectDir({
+										cwd,
+										projectHint: outputHint,
+										program: outputHint,
+										workspaceFolders: getWorkspaceFolderPaths()
 									});
-									log(`Shell watch resolved projectDir from output (${id}): ${resolvedDir}`);
-									sessionManager.upsertSession(id, {
-										kind: 'watch',
-										source: 'shell',
-										label: discovered.projectName || label,
-										projectDir: resolvedDir,
-										configUrls: discovered.urls,
-										urlSource: discovered.source
-									});
+									if(foundDir)
+									{
+										resolvedDir = foundDir;
+										const discovered = readLaunchConfigUrls(resolvedDir, {
+											profileName: hints.profileName,
+											cliUrls: hints.urls
+										});
+										log(`Shell ${cmdKind} resolved projectDir from output (${id}): ${resolvedDir}`);
+										sessionManager.upsertSession(id, {
+											kind: cmdKind,
+											source: 'shell',
+											label: discovered.projectName || label,
+											projectDir: resolvedDir,
+											configUrls: discovered.urls,
+											launchUrl: discovered.launchUrl || null,
+											urlSource: discovered.source
+										});
+										triggerReadinessProbe();
+									}
 								}
 							}
-						}
 
-						if(/dotnet watch\s+.*(?:Started|Hot reload|Restarting)/i.test(chunk))
-						{
-							sawHotReloadRestart = true;
-						}
+							if(cmdKind === 'watch' && /dotnet watch\s+.*(?:Restarting|Waiting for a file to change|Building)/i.test(line))
+							{
+								sawRestart = true;
+								sessionManager.markNotReady(id, true);
+							}
 
-						const urls = extractListeningUrlsFromOutput(buffer);
-						if(urls.length > 0)
-						{
-							log(`Shell runtime URLs detected (${id}): ${JSON.stringify(urls)}`);
-							sessionManager.addRuntimeUrls(id, urls, sawHotReloadRestart);
-							sawHotReloadRestart = false;
-							buffer = '';
-						}
-						else if(buffer.length > 8192)
-						{
-							buffer = buffer.slice(-2048);
+							const urls = extractListeningUrlsFromOutput(line);
+							if(urls.length > 0)
+							{
+								log(`Shell runtime URLs detected (${id}): ${JSON.stringify(urls)}`);
+								sessionManager.addRuntimeUrls(id, urls, sawRestart);
+								sawRestart = false;
+								triggerReadinessProbe();
+							}
 						}
 					}
 				}
@@ -373,9 +491,22 @@ function activate(context)
 		if(id)
 		{
 			shellExecutionIds.delete(execution);
-			log(`Shell dotnet watch ended (${id})`);
+			log(`Shell dotnet session ended (${id})`);
 			sessionManager.removeSession(id);
 		}
+	}
+
+	function stringifyShellArg(arg)
+	{
+		if(typeof arg === 'string')
+		{
+			return arg;
+		}
+		if(arg && typeof arg.value === 'string')
+		{
+			return arg.value;
+		}
+		return '';
 	}
 
 	function handleTaskStart(event)
@@ -390,10 +521,11 @@ function activate(context)
 
 		let cmdLine = '';
 		let cwd = null;
-		if(typeof execDef.command === 'string')
+		if(typeof execDef.command === 'string' || (execDef.command && typeof execDef.command.value === 'string'))
 		{
-			const args = Array.isArray(execDef.args) ? execDef.args.join(' ') : '';
-			cmdLine = `${execDef.command} ${args}`.trim();
+			const cmd = stringifyShellArg(execDef.command);
+			const args = Array.isArray(execDef.args) ? execDef.args.map(stringifyShellArg).filter(Boolean).join(' ') : '';
+			cmdLine = `${cmd} ${args}`.trim();
 			cwd = execDef.options && execDef.options.cwd;
 		}
 		else if(typeof execDef.commandLine === 'string')
@@ -402,7 +534,8 @@ function activate(context)
 			cwd = execDef.options && execDef.options.cwd;
 		}
 
-		if(!cmdLine || !isDotnetWatchCommand(cmdLine))
+		const cmdKind = getDotnetCommandKind(cmdLine);
+		if(!cmdLine || !cmdKind)
 		{
 			return;
 		}
@@ -420,31 +553,35 @@ function activate(context)
 			cliUrls: hints.urls
 		});
 
-		const id = `task:${event.processId || task.name}`;
-		log(`Task dotnet watch started: ${task.name} (${id}), configUrls=${JSON.stringify(configResult.urls)}`);
+		const id = `task:${++taskExecCounter}`;
+		taskExecutionIds.set(execution, id);
+		log(`Task dotnet ${cmdKind} started: ${task.name} (${id}), configUrls=${JSON.stringify(configResult.urls)}`);
 		sessionManager.upsertSession(id, {
-			kind: 'watch',
+			kind: cmdKind,
 			source: 'task',
-			label: configResult.projectName || task.name || 'dotnet watch',
+			label: configResult.projectName || task.name || `dotnet ${cmdKind}`,
 			projectDir,
 			pid: event.processId || null,
 			configUrls: configResult.urls,
+			launchUrl: configResult.launchUrl || null,
 			urlSource: configResult.source
 		});
+		triggerReadinessProbe();
 	}
 
 	function handleTaskEnd(event)
 	{
-		const task = event && event.execution && event.execution.task;
-		const idByPid = event && event.processId ? `task:${event.processId}` : null;
-		const idByName = task ? `task:${task.name}` : null;
-		if(idByPid)
+		const execution = event && event.execution;
+		if(!execution)
 		{
-			sessionManager.removeSession(idByPid);
+			return;
 		}
-		if(idByName)
+		const id = taskExecutionIds.get(execution);
+		if(id)
 		{
-			sessionManager.removeSession(idByName);
+			taskExecutionIds.delete(execution);
+			log(`Task dotnet session ended (${id})`);
+			sessionManager.removeSession(id);
 		}
 	}
 
@@ -558,6 +695,7 @@ function activate(context)
 			]);
 			const workspaceFolders = getWorkspaceFolderPaths();
 			const activeProcIds = new Set();
+			let shouldProbe = false;
 
 			for(const proc of procs)
 			{
@@ -621,8 +759,10 @@ function activate(context)
 							projectDir: primary.projectDir || projectDir,
 							label: configResult.projectName || primary.label,
 							configUrls: urls,
+							launchUrl: primary.launchUrl || configResult.launchUrl || null,
 							urlSource
 						});
+						shouldProbe = true;
 					}
 					continue;
 				}
@@ -633,21 +773,27 @@ function activate(context)
 				const existing = sessionManager.getActiveSessions().find((s) => s.id === id);
 				if(!existing || existing.urls.join(';') !== urls.join(';'))
 				{
-					log(`Process dotnet watch detected (${id}): projectDir=${projectDir || 'unknown'}, ports=${JSON.stringify(proc.listeningPorts)}, urls=${JSON.stringify(urls)}`);
+					log(`Process dotnet ${proc.kind || 'watch'} detected (${id}): projectDir=${projectDir || 'unknown'}, ports=${JSON.stringify(proc.listeningPorts)}, urls=${JSON.stringify(urls)}`);
+					shouldProbe = true;
 				}
 
 				sessionManager.upsertSession(id, {
-					kind: 'watch',
+					kind: proc.kind || 'watch',
 					source: 'process',
-					label: configResult.projectName || `dotnet watch (${proc.pid})`,
+					label: configResult.projectName || `dotnet ${proc.kind || 'watch'} (${proc.pid})`,
 					projectDir,
 					pid: proc.pid,
 					configUrls: urls,
+					launchUrl: configResult.launchUrl || null,
 					urlSource
 				});
 			}
 
 			sessionManager.removeWhere((s) => s.source === 'process' && !activeProcIds.has(s.id));
+			if(shouldProbe)
+			{
+				triggerReadinessProbe();
+			}
 		}
 		catch (err)
 		{
@@ -659,16 +805,26 @@ function activate(context)
 		}
 	}
 
-	function restartPollingTimer()
+	function stopPollingTimer()
 	{
 		if(pollTimer)
 		{
 			clearInterval(pollTimer);
 			pollTimer = null;
 		}
+	}
+
+	function restartPollingTimer()
+	{
+		stopPollingTimer();
 
 		const cfg = getConfig();
 		if(!cfg.get('enableProcessPolling', true))
+		{
+			return;
+		}
+
+		if(!vscode.window.state.focused)
 		{
 			return;
 		}
@@ -678,7 +834,14 @@ function activate(context)
 		pollExternalWatchProcesses();
 	}
 
-	sessionManager.on('change', updateStatusBar);
+	sessionManager.on('change', () =>
+	{
+		updateStatusBar();
+		if(sessionManager.getSessionsWithUrls().length === 0)
+		{
+			clearProbeTimer();
+		}
+	});
 
 	if(vscode.debug.activeDebugSession)
 	{
@@ -687,7 +850,12 @@ function activate(context)
 
 	context.subscriptions.push(
 		output,
-		statusBarItem,
+		{
+			dispose()
+			{
+				statusBarItem.dispose();
+			}
+		},
 		vscode.debug.onDidStartDebugSession(registerDebugSession),
 		vscode.debug.onDidTerminateDebugSession((session) =>
 		{
@@ -700,15 +868,30 @@ function activate(context)
 		}),
 		vscode.debug.registerDebugAdapterTrackerFactory('coreclr', { createDebugAdapterTracker }),
 		vscode.debug.registerDebugAdapterTrackerFactory('dotnet', { createDebugAdapterTracker }),
+		vscode.debug.registerDebugAdapterTrackerFactory('clr', { createDebugAdapterTracker }),
 		vscode.tasks.onDidStartTaskProcess(handleTaskStart),
 		vscode.tasks.onDidEndTaskProcess(handleTaskEnd),
+		vscode.window.onDidChangeWindowState((state) =>
+		{
+			if(state.focused)
+			{
+				restartPollingTimer();
+				if(sessionManager.getSessionsWithUrls().length > 0)
+				{
+					triggerReadinessProbe();
+				}
+			}
+			else
+			{
+				stopPollingTimer();
+			}
+		}),
 		vscode.workspace.onDidChangeConfiguration((e) =>
 		{
 			if(e.affectsConfiguration('dotnetAppUrl.statusBarAlignment') || e.affectsConfiguration('dotnetAppUrl.statusBarPriority'))
 			{
 				statusBarItem.dispose();
 				statusBarItem = createStatusBarItem();
-				context.subscriptions.push(statusBarItem);
 			}
 			if(e.affectsConfiguration('dotnetAppUrl'))
 			{
@@ -718,12 +901,12 @@ function activate(context)
 		}),
 		vscode.commands.registerCommand('dotnetAppUrl.open', async () =>
 		{
-			const sessions = sessionManager.getSessionsWithUrls();
+			const sessions = sessionManager.getReadySessions();
 			const preferHttps = Boolean(getConfig().get('preferHttps', true));
 
 			if(sessions.length === 0)
 			{
-				vscode.window.showInformationMessage('No active dotnet watch or C# debug application URL detected.');
+				vscode.window.showInformationMessage('No ready dotnet watch/run or C# debug application URL detected.');
 				return;
 			}
 
@@ -741,21 +924,19 @@ function activate(context)
 		}),
 		vscode.commands.registerCommand('dotnetAppUrl.pickAndOpen', async () =>
 		{
-			await pickAndOpenUrl(sessionManager.getSessionsWithUrls());
+			await pickAndOpenUrl(sessionManager.getReadySessions());
 		}),
 		vscode.commands.registerCommand('dotnetAppUrl.refresh', async () =>
 		{
 			await pollExternalWatchProcesses();
+			await probeSessionsReadiness();
 			updateStatusBar();
 		}),
 		{
 			dispose()
 			{
-				if(pollTimer)
-				{
-					clearInterval(pollTimer);
-					pollTimer = null;
-				}
+				stopPollingTimer();
+				clearProbeTimer();
 			}
 		}
 	);

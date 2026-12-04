@@ -1,7 +1,7 @@
 'use strict';
 
 const { execFile } = require('child_process');
-const { isDotnetWatchCommand } = require('./urlParser');
+const { isDotnetRunOrWatchCommand, getDotnetCommandKind } = require('./urlParser');
 
 /**
  * Lists running `dotnet watch` processes on the local machine.
@@ -24,18 +24,25 @@ function findWindowsDotnetWatchProcesses()
 	{
 		const psScript = [
 			"$ErrorActionPreference = 'SilentlyContinue'",
+			"$dotnetProcs = @(Get-CimInstance Win32_Process -Filter \"Name='dotnet.exe' OR Name='dotnet'\" | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine)",
+			"$watches = @($dotnetProcs | Where-Object { $_.CommandLine -match '(?i)\\b(?:watch|run)\\b' })",
+			"if ($watches.Count -eq 0) { '[]'; exit 0 }",
 			"$allProcs = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine",
 			"if (-not $allProcs) { '[]'; exit 0 }",
-			"$watches = @($allProcs | Where-Object { ($_.Name -eq 'dotnet.exe' -or $_.Name -eq 'dotnet') -and $_.CommandLine -match '(?i)\\bwatch\\b' })",
-			"if ($watches.Count -eq 0) { '[]'; exit 0 }",
 			"$conns = Get-NetTCPConnection -State Listen | Select-Object OwningProcess, LocalPort",
 			"$byParent = @{}",
+			"$byId = @{}",
 			"foreach ($p in $allProcs) {",
+			"  $pidInt = [int]$p.ProcessId",
 			"  $ppid = [int]$p.ParentProcessId",
+			"  $byId[$pidInt] = $p",
 			"  if (-not $byParent.ContainsKey($ppid)) { $byParent[$ppid] = [System.Collections.ArrayList]::new() }",
 			"  [void]$byParent[$ppid].Add($p)",
 			"}",
-			"$result = foreach ($w in $watches) {",
+			"$watchIdSet = [System.Collections.Generic.HashSet[int]]::new()",
+			"foreach ($w in $watches) { [void]$watchIdSet.Add([int]$w.ProcessId) }",
+			"$topWatches = @($watches | Where-Object { $curr = [int]$_.ParentProcessId; $hasAnc = $false; $guard = 0; while ($curr -gt 0 -and $guard -lt 16) { if ($watchIdSet.Contains($curr)) { $hasAnc = $true; break }; if (-not $byId.ContainsKey($curr)) { break }; $curr = [int]$byId[$curr].ParentProcessId; $guard++ }; -not $hasAnc })",
+			"$result = foreach ($w in $topWatches) {",
 			"  $queue = [System.Collections.Queue]::new()",
 			"  $visited = [System.Collections.Generic.HashSet[int]]::new()",
 			"  [void]$visited.Add([int]$w.ProcessId)",
@@ -85,10 +92,11 @@ function findWindowsDotnetWatchProcesses()
 					const parsed = JSON.parse(trimmed);
 					const arr = Array.isArray(parsed) ? parsed : [parsed];
 					const valid = arr
-						.filter((item) => item && typeof item.commandLine === 'string' && isDotnetWatchCommand(item.commandLine))
+						.filter((item) => item && typeof item.commandLine === 'string' && isDotnetRunOrWatchCommand(item.commandLine))
 						.map((item) => ({
 							pid: Number(item.pid),
 							parentPid: Number(item.parentPid),
+							kind: getDotnetCommandKind(item.commandLine) || 'watch',
 							commandLine: item.commandLine,
 							childCommandLines: toStringArray(item.childCommandLines),
 							childExecutablePaths: toStringArray(item.childExecutablePaths),
@@ -158,13 +166,38 @@ function findUnixDotnetWatchProcesses()
 					byParent.get(proc.parentPid).push(proc);
 				}
 
-				const results = [];
+				const byId = new Map();
 				for(const proc of allProcs)
 				{
-					if(!isDotnetWatchCommand(proc.commandLine))
+					byId.set(proc.pid, proc);
+				}
+
+				const matched = allProcs.filter((proc) => isDotnetRunOrWatchCommand(proc.commandLine));
+				const matchedIds = new Set(matched.map((p) => p.pid));
+				const topLevel = matched.filter((proc) =>
+				{
+					let curr = proc.parentPid;
+					let guard = 0;
+					while(curr > 0 && guard < 16)
 					{
-						continue;
+						if(matchedIds.has(curr))
+						{
+							return false;
+						}
+						const parent = byId.get(curr);
+						if(!parent)
+						{
+							break;
+						}
+						curr = parent.parentPid;
+						guard++;
 					}
+					return true;
+				});
+
+				const results = [];
+				for(const proc of topLevel)
+				{
 					const queue = [proc.pid];
 					const visited = new Set([proc.pid]);
 					const childCommandLines = [];
@@ -187,6 +220,7 @@ function findUnixDotnetWatchProcesses()
 					results.push({
 						pid: proc.pid,
 						parentPid: proc.parentPid,
+						kind: getDotnetCommandKind(proc.commandLine) || 'watch',
 						commandLine: proc.commandLine,
 						childCommandLines,
 						childExecutablePaths: [],

@@ -3,6 +3,57 @@
 const { EventEmitter } = require('events');
 const path = require('path');
 
+function arraysEqual(a, b)
+{
+	if(a === b)
+	{
+		return true;
+	}
+	if(!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+	{
+		return false;
+	}
+	for(let i = 0; i < a.length; i++)
+	{
+		if(a[i] !== b[i])
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+function appendLaunchPath(baseUrl, launchUrl)
+{
+	if(!launchUrl || typeof launchUrl !== 'string')
+	{
+		return baseUrl;
+	}
+	const trimmed = launchUrl.trim();
+	if(!trimmed)
+	{
+		return baseUrl;
+	}
+	if(/^https?:\/\//i.test(trimmed))
+	{
+		return trimmed.replace(/\/$/, '');
+	}
+	try
+	{
+		const parsed = new URL(baseUrl);
+		if(parsed.pathname && parsed.pathname !== '/')
+		{
+			return baseUrl;
+		}
+		const rel = trimmed.replace(/^\/+/, '');
+		return `${parsed.origin}/${rel}`.replace(/\/$/, '');
+	}
+	catch
+	{
+		return baseUrl;
+	}
+}
+
 class SessionManager extends EventEmitter
 {
 	constructor()
@@ -13,44 +64,62 @@ class SessionManager extends EventEmitter
 	}
 
 	/**
-	 * Adds or updates an active session.
+	 * Adds or updates an active session. Only emits 'change' when data actually changes.
 	 * @param {string} id
 	 * @param {{
-	 *   kind: 'debug' | 'watch',
-	 *   source: 'debug' | 'shell' | 'task' | 'process',
+	 *   kind?: 'debug' | 'watch' | 'run',
+	 *   source?: 'debug' | 'shell' | 'task' | 'process',
 	 *   label?: string,
 	 *   projectDir?: string | null,
 	 *   pid?: number | null,
 	 *   configUrls?: string[],
 	 *   runtimeUrls?: string[],
+	 *   readyUrls?: string[],
+	 *   launchUrl?: string | null,
 	 *   urlSource?: string | null
 	 * }} data
 	 */
 	upsertSession(id, data)
 	{
-		const existing = this._sessions.get(id) || {};
+		const existing = this._sessions.get(id);
+		const prev = existing || {};
 		const next = {
 			id,
-			kind: data.kind || existing.kind || 'watch',
-			source: data.source || existing.source || 'shell',
-			label: data.label || existing.label || (data.projectDir ? path.basename(data.projectDir) : '.NET App'),
-			projectDir: data.projectDir !== undefined ? data.projectDir : (existing.projectDir || null),
-			pid: data.pid !== undefined ? data.pid : (existing.pid || null),
-			configUrls: Array.isArray(data.configUrls) ? data.configUrls : (existing.configUrls || []),
-			runtimeUrls: Array.isArray(data.runtimeUrls) ? data.runtimeUrls : (existing.runtimeUrls || []),
-			urlSource: data.urlSource !== undefined ? data.urlSource : (existing.urlSource || null),
-			startedAt: existing.startedAt || Date.now()
+			kind: data.kind || prev.kind || 'watch',
+			source: data.source || prev.source || 'shell',
+			label: data.label || prev.label || (data.projectDir ? path.basename(data.projectDir) : '.NET App'),
+			projectDir: data.projectDir !== undefined ? data.projectDir : (prev.projectDir || null),
+			pid: data.pid !== undefined ? data.pid : (prev.pid || null),
+			configUrls: Array.isArray(data.configUrls) ? [...data.configUrls] : (prev.configUrls || []),
+			runtimeUrls: Array.isArray(data.runtimeUrls) ? [...data.runtimeUrls] : (prev.runtimeUrls || []),
+			readyUrls: Array.isArray(data.readyUrls) ? [...data.readyUrls] : (prev.readyUrls || []),
+			launchUrl: data.launchUrl !== undefined ? data.launchUrl : (prev.launchUrl || null),
+			urlSource: data.urlSource !== undefined ? data.urlSource : (prev.urlSource || null),
+			startedAt: prev.startedAt || Date.now()
 		};
 
+		const changed = !existing
+			|| existing.kind !== next.kind
+			|| existing.source !== next.source
+			|| existing.label !== next.label
+			|| existing.projectDir !== next.projectDir
+			|| existing.pid !== next.pid
+			|| existing.launchUrl !== next.launchUrl
+			|| existing.urlSource !== next.urlSource
+			|| !arraysEqual(existing.configUrls, next.configUrls)
+			|| !arraysEqual(existing.runtimeUrls, next.runtimeUrls)
+			|| !arraysEqual(existing.readyUrls, next.readyUrls);
+
 		this._sessions.set(id, next);
-		this.emit('change');
+		if(changed)
+		{
+			this.emit('change');
+		}
 		return next;
 	}
 
 	/**
 	 * Merges newly observed runtime listening URLs into a session.
-	 * On `dotnet watch` hot-reload restarts, replaces runtimeUrls when a fresh listening batch arrives
-	 * if `replace` is true, or accumulates schemes cleanly.
 	 * @param {string} id
 	 * @param {string[]} urls
 	 * @param {boolean} [replace=false]
@@ -72,13 +141,60 @@ class SessionManager extends EventEmitter
 			}
 		}
 
-		const changed = merged.length !== existing.runtimeUrls.length
-			|| merged.some((u, idx) => u !== existing.runtimeUrls[idx]);
-
-		if(changed)
+		if(!arraysEqual(merged, existing.runtimeUrls))
 		{
 			existing.runtimeUrls = merged;
 			existing.urlSource = 'runtime-output';
+			this.emit('change');
+		}
+	}
+
+	/**
+	 * Updates the confirmed reachable/ready URLs for a session.
+	 * @param {string} id
+	 * @param {string[]} urls
+	 */
+	setReadyUrls(id, urls)
+	{
+		const existing = this._sessions.get(id);
+		if(!existing)
+		{
+			return;
+		}
+		const nextUrls = Array.isArray(urls) ? Array.from(new Set(urls)) : [];
+		if(!arraysEqual(nextUrls, existing.readyUrls))
+		{
+			existing.readyUrls = nextUrls;
+			this.emit('change');
+		}
+	}
+
+	/**
+	 * Marks a session as not ready (e.g. while rebuilding or restarting).
+	 * Optionally clears runtimeUrls so stale ports are not reused.
+	 * @param {string} id
+	 * @param {boolean} [clearRuntimeUrls=false]
+	 */
+	markNotReady(id, clearRuntimeUrls = false)
+	{
+		const existing = this._sessions.get(id);
+		if(!existing)
+		{
+			return;
+		}
+		let changed = false;
+		if(existing.readyUrls.length > 0)
+		{
+			existing.readyUrls = [];
+			changed = true;
+		}
+		if(clearRuntimeUrls && existing.runtimeUrls.length > 0)
+		{
+			existing.runtimeUrls = [];
+			changed = true;
+		}
+		if(changed)
+		{
 			this.emit('change');
 		}
 	}
@@ -97,9 +213,7 @@ class SessionManager extends EventEmitter
 			return;
 		}
 		const nextUrls = Array.isArray(urls) ? urls : [];
-		const changed = nextUrls.length !== existing.configUrls.length
-			|| nextUrls.some((u, idx) => u !== existing.configUrls[idx]);
-		if(changed)
+		if(!arraysEqual(nextUrls, existing.configUrls))
 		{
 			existing.configUrls = nextUrls;
 			if(existing.runtimeUrls.length === 0 && urlSource)
@@ -147,7 +261,7 @@ class SessionManager extends EventEmitter
 	}
 
 	/**
-	 * Finds a non-process-polled watch/debug session matching the given projectDir, PID, or parent PID.
+	 * Finds a non-process-polled watch/run/debug session matching the given projectDir, PID, or parent PID.
 	 * @param {string | null} projectDir
 	 * @param {number | null} pid
 	 * @param {number | null} [parentPid=null]
@@ -178,7 +292,7 @@ class SessionManager extends EventEmitter
 	}
 
 	/**
-	 * Returns true if a non-process-polled watch/debug session already covers the given projectDir or PID.
+	 * Returns true if a non-process-polled watch/run/debug session already covers the given projectDir or PID.
 	 * @param {string | null} projectDir
 	 * @param {number | null} pid
 	 * @param {number | null} [parentPid=null]
@@ -190,7 +304,7 @@ class SessionManager extends EventEmitter
 	}
 
 	/**
-	 * Returns all active sessions with their effective URLs.
+	 * Returns all active sessions with their candidate URLs (`urls`) and confirmed `readyUrls`.
 	 * @returns {Array<any>}
 	 */
 	getActiveSessions()
@@ -200,19 +314,35 @@ class SessionManager extends EventEmitter
 			const effectiveUrls = s.runtimeUrls.length > 0 ? s.runtimeUrls : s.configUrls;
 			return {
 				...s,
-				urls: effectiveUrls
+				urls: effectiveUrls,
+				readyUrls: s.readyUrls
 			};
 		});
 	}
 
 	/**
-	 * Returns only active sessions that have at least one discovered URL.
+	 * Returns all active sessions that have at least one candidate URL.
 	 * @returns {Array<any>}
 	 */
 	getSessionsWithUrls()
 	{
 		return this.getActiveSessions().filter((s) => s.urls.length > 0);
 	}
+
+	/**
+	 * Returns only active sessions whose server URLs are confirmed ready to use,
+	 * with any configured `launchUrl` path applied.
+	 * @returns {Array<any>}
+	 */
+	getReadySessions()
+	{
+		return Array.from(this._sessions.values())
+			.filter((s) => s.readyUrls.length > 0)
+			.map((s) => ({
+				...s,
+				urls: s.readyUrls.map((u) => appendLaunchPath(u, s.launchUrl))
+			}));
+	}
 }
 
-module.exports = { SessionManager };
+module.exports = { SessionManager, appendLaunchPath };

@@ -325,15 +325,39 @@ function tokenizeCommandLine(commandLine)
 }
 
 /**
- * Detects whether a command line invokes `dotnet watch`.
- * @param {string} commandLine
- * @returns {boolean}
+ * Splits a streaming text buffer into complete lines and the trailing incomplete line.
+ * @param {string} buffer
+ * @returns {{ lines: string[], remainder: string }}
  */
-function isDotnetWatchCommand(commandLine)
+function consumeCompleteLines(buffer)
+{
+	if(!buffer || typeof buffer !== 'string')
+	{
+		return { lines: [], remainder: '' };
+	}
+
+	const lastNewline = buffer.lastIndexOf('\n');
+	if(lastNewline === -1)
+	{
+		return { lines: [], remainder: buffer };
+	}
+
+	const completePart = buffer.slice(0, lastNewline);
+	const remainder = buffer.slice(lastNewline + 1);
+	const lines = completePart.split(/\r?\n/);
+	return { lines, remainder };
+}
+
+/**
+ * Detects whether a command line invokes `dotnet watch` or `dotnet run`.
+ * @param {string} commandLine
+ * @returns {'watch' | 'run' | null}
+ */
+function getDotnetCommandKind(commandLine)
 {
 	if(!commandLine || typeof commandLine !== 'string')
 	{
-		return false;
+		return null;
 	}
 
 	const segments = commandLine.split(/(?:&&|\|\||;|\|)/);
@@ -370,16 +394,41 @@ function isDotnetWatchCommand(commandLine)
 				{
 					continue;
 				}
-				if(t.toLowerCase() === 'watch')
+				const sub = t.toLowerCase();
+				if(sub === 'watch')
 				{
-					return true;
+					return 'watch';
+				}
+				if(sub === 'run')
+				{
+					return 'run';
 				}
 				break;
 			}
 		}
 	}
 
-	return false;
+	return null;
+}
+
+/**
+ * Detects whether a command line invokes `dotnet watch`.
+ * @param {string} commandLine
+ * @returns {boolean}
+ */
+function isDotnetWatchCommand(commandLine)
+{
+	return getDotnetCommandKind(commandLine) === 'watch';
+}
+
+/**
+ * Detects whether a command line invokes `dotnet watch` or `dotnet run`.
+ * @param {string} commandLine
+ * @returns {boolean}
+ */
+function isDotnetRunOrWatchCommand(commandLine)
+{
+	return getDotnetCommandKind(commandLine) !== null;
 }
 
 /**
@@ -474,7 +523,7 @@ function resolveUrlsFromLaunchSettings(launchSettings, profileName = null)
 	{
 		selectedEntry = entries.find(([, p]) => String(p.commandName || '').toLowerCase() === 'project' && p.applicationUrl)
 			|| entries.find(([, p]) => Boolean(p.applicationUrl))
-			|| entries.find(([, p]) => Boolean(p.environmentVariables && p.environmentVariables.ASPNETCORE_URLS))
+			|| entries.find(([, p]) => Boolean(p.environmentVariables && (p.environmentVariables.ASPNETCORE_URLS || p.environmentVariables.DOTNET_URLS)))
 			|| null;
 	}
 
@@ -493,11 +542,20 @@ function resolveUrlsFromLaunchSettings(launchSettings, profileName = null)
 	{
 		urls.push(...splitApplicationUrls(profile.environmentVariables.ASPNETCORE_URLS));
 	}
+	if(profile.environmentVariables && typeof profile.environmentVariables.DOTNET_URLS === 'string')
+	{
+		urls.push(...splitApplicationUrls(profile.environmentVariables.DOTNET_URLS));
+	}
 
-	return {
+	const result = {
 		urls: Array.from(new Set(urls)),
 		profileName: matchedName
 	};
+	if(typeof profile.launchUrl === 'string' && profile.launchUrl.trim())
+	{
+		result.launchUrl = profile.launchUrl.trim();
+	}
+	return result;
 }
 
 /**
@@ -606,8 +664,11 @@ module.exports = {
 	splitApplicationUrls,
 	extractListeningUrlsFromOutput,
 	extractProjectHintFromWatchOutput,
+	consumeCompleteLines,
 	tokenizeCommandLine,
+	getDotnetCommandKind,
 	isDotnetWatchCommand,
+	isDotnetRunOrWatchCommand,
 	extractHintsFromArgs,
 	resolveUrlsFromLaunchSettings,
 	resolveUrlsFromAppSettings,

@@ -123,3 +123,45 @@ test('SessionManager matches primary session by parentPid for dotnet watch shell
 	assert.equal(matched.id, 'shell:1');
 	assert.equal(mgr.hasPrimarySessionFor(null, 18032, 20904), true);
 });
+
+test('SessionManager only exposes sessions in getReadySessions after URLs are confirmed ready', () =>
+{
+	const mgr = new SessionManager();
+	let changeCount = 0;
+	mgr.on('change', () => { changeCount++; });
+
+	mgr.upsertSession('debug:1', {
+		kind: 'debug',
+		source: 'debug',
+		label: 'WebApi',
+		projectDir: 'C:\\Dev\\WebApi',
+		configUrls: ['https://localhost:7000'],
+		launchUrl: 'swagger'
+	});
+	assert.equal(changeCount, 1);
+
+	// Identical upsert should not emit redundant change events
+	mgr.upsertSession('debug:1', {
+		kind: 'debug',
+		source: 'debug',
+		label: 'WebApi',
+		projectDir: 'C:\\Dev\\WebApi',
+		configUrls: ['https://localhost:7000'],
+		launchUrl: 'swagger'
+	});
+	assert.equal(changeCount, 1);
+
+	// Not ready yet, so status bar list is empty
+	assert.equal(mgr.getReadySessions().length, 0);
+
+	// Mark ready -> appears with launchUrl applied
+	mgr.setReadyUrls('debug:1', ['https://localhost:7000']);
+	assert.equal(changeCount, 2);
+	assert.equal(mgr.getReadySessions().length, 1);
+	assert.deepEqual(mgr.getReadySessions()[0].urls, ['https://localhost:7000/swagger']);
+
+	// Mark not ready on rebuild/restart -> hidden again
+	mgr.markNotReady('debug:1', true);
+	assert.equal(changeCount, 3);
+	assert.equal(mgr.getReadySessions().length, 0);
+});
