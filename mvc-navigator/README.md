@@ -1,0 +1,47 @@
+# ASP.NET Core MVC Action Navigator
+
+A zero-dependency plain JavaScript VS Code extension that navigates from ASP.NET Core MVC action, controller, and view string literals in `.cs` and `.cshtml` files directly to the matching controller action method or Razor view file.
+
+## Features
+
+- **Non-overriding `F12` / `Ctrl+Click`**: Works natively alongside standard C# and Razor Go to Definition. When the cursor is not inside a recognized MVC string, the provider returns `undefined` so normal `F12` is completely unaffected.
+- **Explicit Command**: Run **`MVC Navigator: Go to Action / View`** (`mvcNavigator.goToAction`) from the Command Palette, editor context menu, or bind it to your own shortcut.
+- **Supported Razor Tag Helpers (`.cshtml`)**:
+  - `asp-action='...'` → jumps to the action method on the resolved controller.
+  - `asp-controller='...'` → jumps to `asp-action` if present on the same tag, otherwise to `Index` (falling back to the controller class).
+  - `<partial name='...' />` (and `fallback-name='...'`) → jumps to the matching partial view `.cshtml` file when the cursor is on the partial name or anywhere inside the `<partial ... />` tag (outside other attribute values like `model`/`for`).
+  - Reads sibling `asp-controller`, `asp-area`, `asp-route-area` (including `''` for root), and `method` (`get`/`post`).
+- **Supported C# Calls (`.cs` and inline Razor `@...` expressions)**:
+  - `RedirectToAction`, `RedirectToActionPermanent`, `RedirectToActionPreserveMethod`, `RedirectToActionPermanentPreserveMethod`
+  - `CreatedAtAction`, `AcceptedAtAction`
+  - `Url.Action`, `Url.ActionLink`
+  - `Html.ActionLink`, `Html.BeginForm`
+  - `Html.Partial`, `Html.PartialAsync`, `Html.RenderPartial`, `Html.RenderPartialAsync`
+  - `LinkGenerator.GetPathByAction`, `LinkGenerator.GetUriByAction`
+  - `View("ViewName", ...)` and `PartialView("ViewName", ...)` → jumps to `<ViewName>.cshtml`
+- **Area & Feature-Folder Support**:
+  - Supports `ControllerNamespaceAreaConvention` (controller `namespace` sets the area automatically, e.g. `namespace V2;`) as well as `[Area("...")]` / `[Area(nameof(...))]`.
+  - Discovers controllers anywhere in the workspace, including feature folders under `Views/` and `Areas/*/Views/`.
+
+## Running & Installing Locally
+
+### Option 1: Symlink into VS Code Extensions (Recommended for Local Dev)
+
+Run in PowerShell (may require Developer Mode or Administrator):
+
+```powershell
+New-Item -ItemType SymbolicLink -Path "$env:USERPROFILE\.vscode\extensions\local.mvc-navigator-0.1.0" -Target "c:\Dev\AspNetCore.Grace\vscode-mvc-navigator"
+```
+
+Then reload VS Code (`Developer: Reload Window`).
+
+### Option 2: Test in Extension Development Host
+
+Open `c:\Dev\AspNetCore.Grace\vscode-mvc-navigator` in VS Code and press `F5`.
+
+### Running Tests
+
+```powershell
+cd vscode-mvc-navigator
+npm test
+```
