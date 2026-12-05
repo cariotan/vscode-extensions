@@ -837,7 +837,13 @@ function activate(context)
 		quickPick.show()
 	})
 
-	context.subscriptions.push(disposable)
+	const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 101)
+	statusBarItem.text = '$(search)'
+	statusBarItem.tooltip = 'Custom Search: Files or Symbols'
+	statusBarItem.command = 'customSearch.start'
+	statusBarItem.show()
+
+	context.subscriptions.push(disposable, statusBarItem)
 
 	// Defer background initialization so activate() returns immediately
 	setImmediate(initBackground)
