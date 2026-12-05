@@ -2,7 +2,7 @@
  "name": "mvc-navigator",
  "displayName": "MVC Navigator",
  "description": "Navigate from ASP.NET Core MVC action, controller, and view strings in .cs and .cshtml files directly to their action methods or view files.",
- "version": "0.1.2",
+ "version": "0.1.3",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {

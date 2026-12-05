@@ -403,15 +403,15 @@ function maskNestedAndComments(text, start, end) {
 		}
 
 		if (ch === '{') {
+			chars.push(braceDepth === 0 ? '{' : ' ');
 			braceDepth++;
-			chars.push(' ');
 			i++;
 			continue;
 		}
 
 		if (ch === '}') {
 			if (braceDepth > 0) braceDepth--;
-			chars.push(' ');
+			chars.push(braceDepth === 0 ? '}' : ' ');
 			i++;
 			continue;
 		}

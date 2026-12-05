@@ -101,6 +101,62 @@ public class AccountController : Controller
 	assert.equal(linkTargets[0].detail, '[GET]');
 });
 
+test('treats unattributed action overload as POST (even immediately after a nested public record)', () => {
+	const index = new MvcIndex();
+	const accountCtrl = `
+public class AccountController : Controller
+{
+	[HttpGet]
+	[AllowAnonymous]
+	public async Task<IActionResult> TwoFactor(string? returnUrl = null)
+	{
+		return View("TwoFactor");
+	}
+
+	public record TwoFactorFormModel
+	{
+		[Field(true), NotNull]
+		public string? Code { get; set; }
+
+		[Display(Name = "Remember this device")]
+		public bool RememberClient { get; set; }
+	}
+	[AllowAnonymous]
+	public async Task<IActionResult> TwoFactor(
+		[FromFormTypeName] TwoFactorFormModel form,
+		string? returnUrl = null
+	)
+	{
+		return RedirectToAction("Index", "Home");
+	}
+}
+`;
+	index.indexCSharpFile('c:/repo/Views/Account/AccountController.cs', accountCtrl);
+
+	const controllers = index.getAllControllers();
+	assert.equal(controllers[0].actions.length, 2);
+
+	const formHtml = `
+		<form
+			asp-action='TwoFactor'
+			asp-route-returnUrl='@ViewData["ReturnUrl"]'
+		>
+		</form>
+	`;
+	const formCtx = parseCursorContext(formHtml, offsetInside(formHtml, 'TwoFactor'), 'c:/repo/Views/Account/TwoFactor.cshtml');
+	const formTargets = resolveTargets(formCtx, 'c:/repo/Views/Account/TwoFactor.cshtml', formHtml, 0, index);
+	assert.equal(formTargets.length, 1);
+	assert.equal(formTargets[0].detail, 'Action');
+	assert.equal(formTargets[0].line, controllers[0].actions[1].line);
+
+	const linkHtml = `<a asp-action='TwoFactor'>2FA</a>`;
+	const linkCtx = parseCursorContext(linkHtml, offsetInside(linkHtml, 'TwoFactor'), 'c:/repo/Views/Account/TwoFactor.cshtml');
+	const linkTargets = resolveTargets(linkCtx, 'c:/repo/Views/Account/TwoFactor.cshtml', linkHtml, 0, index);
+	assert.equal(linkTargets.length, 1);
+	assert.equal(linkTargets[0].detail, '[GET]');
+	assert.equal(linkTargets[0].line, controllers[0].actions[0].line);
+});
+
 test('resolves <partial name="..." /> across co-located, area shared, root shared, relative, and subpath views', () => {
 	const index = new MvcIndex();
 	index.indexViewFile('c:/repo/Views/Shared/_AltchaWidget.cshtml');
