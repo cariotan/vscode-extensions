@@ -2,7 +2,7 @@
  "name": "dotnet-app-url",
  "displayName": ".NET Application URL Launcher",
  "description": "Detects running dotnet watch or C# debug sessions, discovers the applicationUrl, and adds a status bar button to launch it in the browser.",
- "version": "1.0.4",
+ "version": "1.0.5",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
@@ -13,10 +13,7 @@
   "Other"
  ],
  "activationEvents": [
-  "workspaceContains:**/*.csproj",
-  "workspaceContains:**/*.fsproj",
-  "workspaceContains:**/*.sln",
-  "workspaceContains:**/*.slnx",
+  "onStartupFinished",
   "onDebugResolve:coreclr",
   "onDebugResolve:dotnet"
  ],

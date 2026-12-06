@@ -23,6 +23,9 @@ function activate(context)
 {
 	const output = vscode.window.createOutputChannel('.NET Application URL');
 	const sessionManager = new SessionManager();
+	const DOTNET_PROJECT_GLOB = '**/*.{csproj,fsproj,sln,slnx}';
+	const DOTNET_SEARCH_EXCLUDE = '{**/node_modules/**,**/.git/**,**/bin/**,**/obj/**}';
+	let hasDotnetWorkspace = false;
 	let statusBarItem = createStatusBarItem();
 	let pollTimer = null;
 	let probeTimer = null;
@@ -273,6 +276,7 @@ function activate(context)
 		{
 			return;
 		}
+		markDotnetWorkspace('debug session');
 
 		const cfg = session.configuration || {};
 		const argsHints = extractHintsFromArgs(cfg.args || []);
@@ -361,6 +365,7 @@ function activate(context)
 		{
 			return;
 		}
+		markDotnetWorkspace(`shell dotnet ${cmdKind}`);
 
 		const id = `shell:${++shellExecCounter}`;
 		shellExecutionIds.set(execution, id);
@@ -539,6 +544,7 @@ function activate(context)
 		{
 			return;
 		}
+		markDotnetWorkspace(`task dotnet ${cmdKind}`);
 
 		const workspaceFolders = getWorkspaceFolderPaths();
 		const hints = extractHintsFromArgs(cmdLine);
@@ -814,9 +820,52 @@ function activate(context)
 		}
 	}
 
+	function markDotnetWorkspace(reason)
+	{
+		if(hasDotnetWorkspace)
+		{
+			return;
+		}
+		hasDotnetWorkspace = true;
+		log(`.NET workspace detected (${reason}); enabling process polling.`);
+		restartPollingTimer();
+	}
+
+	async function detectDotnetWorkspace()
+	{
+		if(hasDotnetWorkspace)
+		{
+			return true;
+		}
+		const folders = vscode.workspace.workspaceFolders;
+		if(!folders || folders.length === 0)
+		{
+			return false;
+		}
+		try
+		{
+			const matches = await vscode.workspace.findFiles(DOTNET_PROJECT_GLOB, DOTNET_SEARCH_EXCLUDE, 1);
+			if(matches && matches.length > 0)
+			{
+				markDotnetWorkspace(`found ${path.basename(matches[0].fsPath)}`);
+				return true;
+			}
+		}
+		catch (err)
+		{
+			log(`Workspace .NET detection error: ${err && err.message ? err.message : err}`);
+		}
+		return false;
+	}
+
 	function restartPollingTimer()
 	{
 		stopPollingTimer();
+
+		if(!hasDotnetWorkspace)
+		{
+			return;
+		}
 
 		const cfg = getConfig();
 		if(!cfg.get('enableProcessPolling', true))
@@ -928,9 +977,14 @@ function activate(context)
 		}),
 		vscode.commands.registerCommand('dotnetAppUrl.refresh', async () =>
 		{
+			await detectDotnetWorkspace();
 			await pollExternalWatchProcesses();
 			await probeSessionsReadiness();
 			updateStatusBar();
+		}),
+		vscode.workspace.onDidChangeWorkspaceFolders(() =>
+		{
+			detectDotnetWorkspace();
 		}),
 		{
 			dispose()
@@ -954,7 +1008,16 @@ function activate(context)
 		);
 	}
 
-	restartPollingTimer();
+	const dotnetFileWatcher = vscode.workspace.createFileSystemWatcher(DOTNET_PROJECT_GLOB, false, true, true);
+	context.subscriptions.push(
+		dotnetFileWatcher,
+		dotnetFileWatcher.onDidCreate((uri) =>
+		{
+			markDotnetWorkspace(`created ${path.basename(uri.fsPath)}`);
+		})
+	);
+
+	detectDotnetWorkspace();
 	updateStatusBar();
 	log('.NET Application URL Launcher activated.');
 }
