@@ -4,7 +4,7 @@ const path = require('path')
 
 function activate(context)
 {
-	const disposable = vscode.commands.registerCommand('smartNewFile.create', async () =>
+	const disposable = vscode.commands.registerCommand('smartNewFile.create', async (initialValue) =>
 	{
 		const activeEditor = vscode.window.activeTextEditor
 		const activeUri = activeEditor ? activeEditor.document.uri : null
@@ -19,10 +19,13 @@ function activate(context)
 			return
 		}
 
+		const initial = typeof initialValue === 'string' ? initialValue : ''
 		const rawInput = await vscode.window.showInputBox(
 		{
 			prompt: 'Enter filename, /root/path/file, or folder/path/file',
-			placeHolder: 'home/partials/Support.cshtml'
+			placeHolder: 'home/partials/Support.cshtml',
+			value: initial,
+			valueSelection: [initial.length, initial.length]
 		})
 
 		if(!rawInput || !rawInput.trim())

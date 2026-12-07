@@ -2,7 +2,7 @@
  "name": "smart-new-file",
  "displayName": "Smart New File",
  "description": "Create new files with root '/' paths and smart directory matching.",
- "version": "1.0.2",
+ "version": "1.0.3",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
