@@ -639,9 +639,8 @@ function activate(context)
 			// --- / Smart New File Mode (supports /query or query/) ---
 			if(trimmedValue.startsWith('/') || trimmedValue.endsWith('/'))
 			{
-				const newFileQuery = trimmedValue.replace(/^\/+|\/+$/g, '').trim()
 				quickPick.hide()
-				vscode.commands.executeCommand('smartNewFile.create', newFileQuery).then(undefined, err =>
+				vscode.commands.executeCommand('smartNewFile.create', trimmedValue).then(undefined, err =>
 				{
 					console.error('[CustomSearch] Failed to invoke smartNewFile.create:', err)
 					vscode.window.showErrorMessage('Smart New File extension is not available.')
