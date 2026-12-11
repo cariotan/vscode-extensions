@@ -610,7 +610,7 @@ function activate(context)
 		{
 			const val = quickPick.value
 			const trimmed = val.trim()
-			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>') || trimmed.startsWith('/') || trimmed.endsWith('/'))
+			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>') || trimmed.startsWith('/'))
 			{
 				return
 			}
@@ -636,11 +636,12 @@ function activate(context)
 
 			const trimmedValue = value.trim()
 
-			// --- / Smart New File Mode (supports /query or query/) ---
-			if(trimmedValue.startsWith('/') || trimmedValue.endsWith('/'))
+			// --- / Smart New File Mode (requires leading /) ---
+			if(trimmedValue.startsWith('/'))
 			{
+				const newFileQuery = trimmedValue.replace(/^\/+/, '').trim()
 				quickPick.hide()
-				vscode.commands.executeCommand('smartNewFile.create', trimmedValue).then(undefined, err =>
+				vscode.commands.executeCommand('smartNewFile.create', newFileQuery).then(undefined, err =>
 				{
 					console.error('[CustomSearch] Failed to invoke smartNewFile.create:', err)
 					vscode.window.showErrorMessage('Smart New File extension is not available.')
