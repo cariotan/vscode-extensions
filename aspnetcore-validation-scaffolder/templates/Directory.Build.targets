@@ -1,0 +1,106 @@
+<Project>
+	<!-- Always available in modern .NET (BCL) -->
+	<ItemGroup>
+		<Using Include="System" />
+		<Using Include="System.Collections.Generic" />
+		<Using Include="System.ComponentModel.DataAnnotations" />
+		<Using Include="System.Diagnostics" />
+		<Using Include="System.Diagnostics.CodeAnalysis" />
+		<Using Include="System.Globalization" />
+		<Using Include="System.IO" />
+		<Using Include="System.Linq" />
+		<Using Include="System.Net.Http.Json" />
+		<Using Include="System.Runtime.CompilerServices" />
+		<Using Include="System.Security.Claims" />
+		<Using Include="System.Text" />
+		<Using Include="System.Text.Json" />
+		<Using Include="System.Text.Json.Nodes" />
+		<Using Include="System.Text.Json.Serialization" />
+		<Using Include="System.Text.RegularExpressions" />
+		<Using Include="System.Threading" />
+		<Using Include="System.Threading.Tasks" />
+		<Using Include="System.Security.Cryptography" />
+		<Using Include="System.Text.Json.JsonSerializer" Alias="JsonSerializer" />
+		<Using Include="System.Text.Json.JsonException" Alias="JsonException" />
+	</ItemGroup>
+
+	<!-- Conditionally added based on resolved assemblies -->
+	<Target Name="AddOptionalGlobalUsings" AfterTargets="ResolveReferences" BeforeTargets="BeforeCompile;CoreCompile">
+		<ItemGroup>
+			<!-- JWT -->
+			<_OptionalUsing Include="System.IdentityModel.Tokens.Jwt" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'System.IdentityModel.Tokens.Jwt'))" />
+
+			<!-- ASP.NET Core & EF Core -->
+			<_OptionalUsing Include="AspNetCoreGeneratedDocument" Condition="@(Content->AnyHaveMetadataValue('Extension', '.cshtml'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.Authentication.JwtBearer" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.Authentication.JwtBearer'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.Authorization" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.Authorization'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.DataProtection" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.DataProtection.Abstractions'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.Identity" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Identity.Core'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.Identity.EntityFrameworkCore'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.Mvc" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.Mvc.Abstractions'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.Mvc.Filters" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.Mvc.Abstractions'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.SignalR" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.SignalR.Core'))" />
+			<_OptionalUsing Include="Microsoft.AspNetCore.WebUtilities" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.WebUtilities'))" />
+			<_OptionalUsing Include="Microsoft.EntityFrameworkCore" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.EntityFrameworkCore'))" />
+
+			<!-- Microsoft Extensions / Hosting -->
+			<_OptionalUsing Include="Microsoft.Extensions.DependencyInjection" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.DependencyInjection.Abstractions'))" />
+			<_OptionalUsing Include="Microsoft.Extensions.Hosting" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Hosting.Abstractions'))" />
+			<_OptionalUsing Include="Microsoft.Extensions.Http" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Http'))" />
+			<_OptionalUsing Include="Microsoft.Extensions.Options" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Options'))" />
+
+			<!-- Akka.NET -->
+			<_OptionalUsing Include="Akka.Actor.ActorSystem" Alias="ActorSystem" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.AskTimeoutException" Alias="AskTimeoutException" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.Directive" Alias="Directive" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.IActorContext" Alias="IActorContext" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.IActorRef" Alias="IActorRef" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.OneForOneStrategy" Alias="OneForOneStrategy" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.Props" Alias="Props" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.ReceiveActor" Alias="ReceiveActor" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.ReceiveTimeout" Alias="ReceiveTimeout" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.SupervisorStrategy" Alias="SupervisorStrategy" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.ActorRefExtensions" Static="true" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.ActorRefImplicitSenderExtensions" Static="true" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Actor.Futures" Static="true" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Event.ILoggingAdapter" Alias="ILoggingAdapter" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Event.AllDeadLetters" Alias="AllDeadLetters" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Event.UnhandledMessage" Alias="UnhandledMessage" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Event.Logging" Static="true" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka'))" />
+			<_OptionalUsing Include="Akka.Hosting" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka.Hosting'))" />
+			<_OptionalUsing Include="Akka.Persistence" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Akka.Persistence'))" />
+
+			<!-- Newtonsoft.Json -->
+			<_OptionalUsing Include="Newtonsoft.Json" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Newtonsoft.Json'))" />
+			<_OptionalUsing Include="Newtonsoft.Json.Linq" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Newtonsoft.Json'))" />
+
+			<!-- Logging -->
+			<_OptionalUsing Include="Serilog" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Serilog'))" />
+			<_OptionalUsing Include="Microsoft.Extensions.Logging" Alias="MicrosoftLogger" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Logging.Abstractions'))" />
+			<_OptionalUsing Include="Microsoft.Extensions.Logging.LogLevel" Alias="MicrosoftLogLevel" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Logging.Abstractions'))" />
+			<_OptionalUsing Include="Microsoft.Extensions.Logging.ILogger" Alias="ILogger" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Logging.Abstractions'))" />
+
+			<!-- Custom / Static Imports -->
+			<_OptionalUsing Include="StaticMethods" Static="true" Condition="Exists('Static Class')" />
+		</ItemGroup>
+
+		<PropertyGroup>
+			<_OptionalGlobalUsingsFile>$(IntermediateOutputPath)$(MSBuildProjectName).OptionalGlobalUsings.g$(DefaultLanguageSourceExtension)</_OptionalGlobalUsingsFile>
+		</PropertyGroup>
+
+		<GenerateGlobalUsings Usings="@(_OptionalUsing)" Condition="@(_OptionalUsing->Count()) != 0">
+			<Output TaskParameter="Lines" ItemName="_OptionalGlobalUsingLines" />
+		</GenerateGlobalUsings>
+
+		<WriteLinesToFile
+			File="$(_OptionalGlobalUsingsFile)"
+			Lines="@(_OptionalGlobalUsingLines)"
+			Overwrite="true"
+			WriteOnlyWhenDifferent="true"
+			Condition="@(_OptionalGlobalUsingLines->Count()) != 0" />
+
+		<ItemGroup Condition="@(_OptionalGlobalUsingLines->Count()) != 0">
+			<Compile Include="$(_OptionalGlobalUsingsFile)" />
+		</ItemGroup>
+	</Target>
+</Project>

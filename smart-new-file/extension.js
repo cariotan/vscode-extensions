@@ -22,7 +22,7 @@ function activate(context)
 		const initial = typeof initialValue === 'string' ? initialValue : ''
 		const rawInput = await vscode.window.showInputBox(
 		{
-			prompt: 'Enter filename, /root/path/file, or folder/path/file',
+			prompt: 'Enter filename, /root/path/file (or path/file$), or folder/path/file',
 			placeHolder: 'home/partials/Support.cshtml',
 			value: initial,
 			valueSelection: [initial.length, initial.length]
@@ -35,18 +35,24 @@ function activate(context)
 
 		const input = rawInput.trim()
 
-		// 1. Root-relative path using leading '/'
-		if(input.startsWith('/'))
+		// 1. Root-relative path using leading '/' or trailing '$'
+		if(input.startsWith('/') || input.endsWith('$'))
 		{
 			if(!workspaceRoot)
 			{
-				vscode.window.showErrorMessage('A workspace folder is required for root (/) paths.')
+				vscode.window.showErrorMessage('A workspace folder is required for root (/ or $) paths.')
 				return
 			}
 
-			const cleaned = input.replace(/^\/+/, '')
+			const normalized = input.endsWith('$') ? input.slice(0, -1).trim() : input
+			const cleaned = normalized.replace(/^\/+/, '')
+			if(!cleaned)
+			{
+				return
+			}
+
 			const targetPath = path.join(workspaceRoot, cleaned)
-			await createAndOpen(targetPath, input.endsWith('/'))
+			await createAndOpen(targetPath, normalized.endsWith('/'))
 			return
 		}
 
