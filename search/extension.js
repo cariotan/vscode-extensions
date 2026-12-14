@@ -780,11 +780,13 @@ function activate(context)
 			}
 			// --- END: ? Text Search Mode ---
 
-			// --- / Smart New File Mode (any '/' transfers text verbatim) ---
+			// --- / Smart New File Mode (strip leading '/', otherwise transfer verbatim) ---
 			if(value.includes('/'))
 			{
+				const leadingTrimmed = value.trimStart()
+				const newFileQuery = leadingTrimmed.startsWith('/') ? leadingTrimmed.slice(1) : value
 				quickPick.hide()
-				vscode.commands.executeCommand('smartNewFile.create', value).then(undefined, err =>
+				vscode.commands.executeCommand('smartNewFile.create', newFileQuery).then(undefined, err =>
 				{
 					console.error('[CustomSearch] Failed to invoke smartNewFile.create:', err)
 					vscode.window.showErrorMessage('Smart New File extension is not available.')
