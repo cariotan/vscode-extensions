@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.AspNetCore.Mvc.RazorPages;
 
 public static class ReflectionFromServicesValidator
 {
@@ -13,25 +14,33 @@ public static class ReflectionFromServicesValidator
 
 		var assembly = Assembly.GetExecutingAssembly();
 		var allTypes = assembly.GetTypes();
-		var controllers = allTypes
-			.Where(t => typeof(ControllerBase).IsAssignableFrom(t));
+		var targetTypes = allTypes
+			.Where(t => typeof(ControllerBase).IsAssignableFrom(t) || typeof(PageModel).IsAssignableFrom(t));
 
 		var missingDetails = new List<string>();
 		var missingTypes = new HashSet<Type>();
 		var queue = new Queue<(Type ServiceType, string Source)>();
 		var visited = new HashSet<Type>();
 
-		// 1. Find all [FromServices] parameters across all controller methods in memory
-		foreach(var controller in controllers)
+		// 1. Find all [FromServices] parameters and properties across all controllers and Razor Page models in memory
+		foreach(var targetType in targetTypes)
 		{
-			foreach(var method in controller.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly))
+			foreach(var method in targetType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly))
 			{
 				foreach(var param in method.GetParameters())
 				{
 					if(param.GetCustomAttribute<FromServicesAttribute>() != null)
 					{
-						queue.Enqueue((param.ParameterType, $"{controller.Name}.{method.Name}"));
+						queue.Enqueue((param.ParameterType, $"{targetType.Name}.{method.Name}"));
 					}
+				}
+			}
+
+			foreach(var prop in targetType.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly))
+			{
+				if(prop.GetCustomAttribute<FromServicesAttribute>() != null)
+				{
+					queue.Enqueue((prop.PropertyType, $"{targetType.Name}.{prop.Name}"));
 				}
 			}
 		}

@@ -1,13 +1,16 @@
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.AspNetCore.Mvc.RazorPages.Infrastructure;
 using System.Reflection;
 
 public sealed class MvcRouteValidationHostedService(
 	ILogger<MvcRouteValidationHostedService> logger,
 	IHostEnvironment environment,
 	IConfiguration configuration,
-	IActionDescriptorCollectionProvider actionDescriptorCollectionProvider) : IHostedService
+	IActionDescriptorCollectionProvider actionDescriptorCollectionProvider,
+	IServiceProvider serviceProvider) : IHostedService
 {
 	private static readonly HashSet<string> ExcludedDirectories = new(StringComparer.OrdinalIgnoreCase)
 	{
@@ -65,7 +68,9 @@ public sealed class MvcRouteValidationHostedService(
 		"asp-action",
 		"asp-controller",
 		"asp-area",
-		"asp-route-area"
+		"asp-route-area",
+		"asp-page",
+		"asp-page-handler"
 	];
 
 	private static readonly Regex NamespaceRegex = new(
@@ -78,6 +83,14 @@ public sealed class MvcRouteValidationHostedService(
 
 	private static readonly Regex CSharpRouteCallRegex = new(
 		@"(?:(?:\bnew\s+(?<ctor>RedirectToActionResult))|(?<target>(?:\b(?:Url|Html)\s*\.\s*(?:ActionLink|Action|BeginForm)|(?:\b(?:RedirectToActionPermanentPreserveMethod|RedirectToActionPreserveMethod|RedirectToActionPermanent|RedirectToAction|CreatedAtAction|AcceptedAtAction|GetPathByAction|GetUriByAction)))))\s*\(",
+		RegexOptions.Compiled);
+
+	private static readonly Regex CSharpPageRouteCallRegex = new(
+		@"(?:(?:\bnew\s+(?<ctor>RedirectToPageResult))|(?<target>(?:\bUrl\s*\.\s*(?:PageLink|Page)|(?:\b(?:RedirectToPagePermanentPreserveMethod|RedirectToPagePreserveMethod|RedirectToPagePermanent|RedirectToPage|GetPathByPage|GetUriByPage)))))\s*\(",
+		RegexOptions.Compiled);
+
+	private static readonly Regex RazorPageDirectiveRegex = new(
+		@"(?m)^\s*@page\b",
 		RegexOptions.Compiled);
 
 	private static readonly Regex CSharpViewCallRegex = new(
@@ -120,11 +133,10 @@ public sealed class MvcRouteValidationHostedService(
 	private CancellationTokenSource? _hotReloadCts;
 	private bool _isStopped;
 
-	public Task StartAsync(CancellationToken cancellationToken)
+	public async Task StartAsync(CancellationToken cancellationToken)
 	{
-		ValidateMvcRoutes(cancellationToken);
+		await ValidateMvcRoutesAsync(cancellationToken);
 		StaticMethods.OnHotReloadApplied += HandleHotReloadApplied;
-		return Task.CompletedTask;
 	}
 
 	public Task StopAsync(CancellationToken cancellationToken)
@@ -168,7 +180,7 @@ public sealed class MvcRouteValidationHostedService(
 			{
 				// Allow ASP.NET Core's own MetadataUpdateHandler to refresh action descriptors and debounce rapid saves.
 				await Task.Delay(250, token);
-				ValidateMvcRoutes(token);
+				await ValidateMvcRoutesAsync(token);
 				StaticMethods.ClearValidationError(nameof(MvcRouteValidationHostedService));
 			}
 			catch(OperationCanceledException)
@@ -200,7 +212,7 @@ public sealed class MvcRouteValidationHostedService(
 			$"{boldRed}{border}{reset}{Environment.NewLine}");
 	}
 
-	private void ValidateMvcRoutes(CancellationToken cancellationToken)
+	private async Task ValidateMvcRoutesAsync(CancellationToken cancellationToken)
 	{
 		cancellationToken.ThrowIfCancellationRequested();
 
@@ -211,7 +223,8 @@ public sealed class MvcRouteValidationHostedService(
 				$"Could not find a .csproj file by searching upward from '{environment.ContentRootPath}'.");
 		}
 
-		var catalog = ActionCatalog.Build(actionDescriptorCollectionProvider);
+		var pageLoader = serviceProvider.GetService<PageLoader>();
+		var catalog = await ActionCatalog.BuildAsync(actionDescriptorCollectionProvider, pageLoader, cancellationToken);
 		var csFiles = EnumerateSourceFiles(rootDirectory, "*.cs").ToList();
 		var cshtmlFiles = EnumerateSourceFiles(rootDirectory, "*.cshtml").ToList();
 		var viewFiles = new HashSet<string>(
@@ -233,6 +246,7 @@ public sealed class MvcRouteValidationHostedService(
 			var relativePath = Path.GetRelativePath(rootDirectory, cshtmlFile).Replace('\\', '/');
 			var rawContent = File.ReadAllText(cshtmlFile);
 			var strippedRazor = StripRazorAndHtmlComments(rawContent);
+			bool hasPageDirective = RazorPageDirectiveRegex.IsMatch(strippedRazor);
 
 			var modelMatch = RazorModelDirectiveRegex.Match(strippedRazor);
 			if(modelMatch.Success)
@@ -244,7 +258,7 @@ public sealed class MvcRouteValidationHostedService(
 				}
 			}
 
-			var viewContext = ResolveViewContext(cshtmlFile, relativePath, colocatedControllers);
+			var viewContext = ResolveViewContext(cshtmlFile, relativePath, hasPageDirective, colocatedControllers, catalog);
 			validatedCount += ValidateRazorTags(strippedRazor, relativePath, viewContext, catalog, viewFiles, wwwrootFiles, errors);
 
 			var strippedCSharp = StripCSharpComments(strippedRazor);
@@ -279,6 +293,15 @@ public sealed class MvcRouteValidationHostedService(
 				razorContext: viewContext,
 				catalog,
 				errors);
+			validatedCount += ValidateCSharpPageCalls(
+				strippedCSharp,
+				relativePath,
+				isRazorFile: true,
+				enclosingControllers: null,
+				enclosingPages: null,
+				razorContext: viewContext,
+				catalog,
+				errors);
 		}
 
 		foreach(var razorFile in parsedRazorFiles)
@@ -304,12 +327,23 @@ public sealed class MvcRouteValidationHostedService(
 			var rawContent = File.ReadAllText(csFile);
 			var strippedCSharp = StripCSharpComments(rawContent);
 			var enclosingControllers = FindEnclosingControllers(strippedCSharp, catalog);
+			var enclosingPages = FindEnclosingPageModels(strippedCSharp, catalog);
 
 			validatedCount += ValidateCSharpCalls(
 				strippedCSharp,
 				relativePath,
 				isRazorFile: false,
 				enclosingControllers,
+				razorContext: null,
+				catalog,
+				errors);
+
+			validatedCount += ValidateCSharpPageCalls(
+				strippedCSharp,
+				relativePath,
+				isRazorFile: false,
+				enclosingControllers,
+				enclosingPages,
 				razorContext: null,
 				catalog,
 				errors);
@@ -326,7 +360,7 @@ public sealed class MvcRouteValidationHostedService(
 		if(errors.Count > 0)
 		{
 			var message =
-				$"Invalid MVC action/controller references detected ({errors.Count}):" +
+				$"Invalid MVC/Razor Pages references detected ({errors.Count}):" +
 				Environment.NewLine +
 				string.Join(Environment.NewLine, errors.Select(e => $"  - {e}"));
 
@@ -334,7 +368,7 @@ public sealed class MvcRouteValidationHostedService(
 		}
 
 		logger.Here().Info(
-			"MVC route validation passed: checked {ValidatedCount} literal references across {CsCount} .cs and {CshtmlCount} .cshtml files.",
+			"MVC/Razor Pages route validation passed: checked {ValidatedCount} literal references across {CsCount} .cs and {CshtmlCount} .cshtml files.",
 			validatedCount,
 			csFiles.Count,
 			cshtmlFiles.Count);
@@ -375,8 +409,15 @@ public sealed class MvcRouteValidationHostedService(
 	private static ViewContext ResolveViewContext(
 		string fullPath,
 		string relativePath,
-		Dictionary<string, ControllerIdentity> colocatedControllers)
+		bool hasPageDirective,
+		Dictionary<string, ControllerIdentity> colocatedControllers,
+		ActionCatalog catalog)
 	{
+		if(catalog.TryGetPageByRelativePath(relativePath, out var pageIdentity))
+		{
+			return new ViewContext(pageIdentity.Area, null, pageIdentity.ViewEnginePath, IsRazorPage: true);
+		}
+
 		var directory = Path.GetDirectoryName(fullPath);
 		if(!string.IsNullOrEmpty(directory) &&
 			colocatedControllers.TryGetValue(Path.GetFullPath(directory), out var colocated))
@@ -385,6 +426,28 @@ public sealed class MvcRouteValidationHostedService(
 		}
 
 		var segments = relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+		// Areas/<Area>/Pages/...
+		if(segments.Length >= 3 &&
+			segments[0].Equals("Areas", StringComparison.OrdinalIgnoreCase) &&
+			segments[2].Equals("Pages", StringComparison.OrdinalIgnoreCase))
+		{
+			var area = segments[1];
+			string? pagePath = hasPageDirective
+				? BuildPagePathFromSegments(segments, 3)
+				: null;
+			return new ViewContext(area, null, pagePath, IsRazorPage: true);
+		}
+
+		// Pages/...
+		if(segments.Length >= 2 &&
+			segments[0].Equals("Pages", StringComparison.OrdinalIgnoreCase))
+		{
+			string? pagePath = hasPageDirective
+				? BuildPagePathFromSegments(segments, 1)
+				: null;
+			return new ViewContext("", null, pagePath, IsRazorPage: true);
+		}
 
 		// Areas/<Area>/Views/<Controller>/...
 		if(segments.Length >= 4 &&
@@ -417,7 +480,24 @@ public sealed class MvcRouteValidationHostedService(
 			return new ViewContext("", controller);
 		}
 
-		return new ViewContext("", null);
+		return new ViewContext("", null, IsRazorPage: hasPageDirective);
+	}
+
+	private static string? BuildPagePathFromSegments(string[] segments, int startIndex)
+	{
+		if(startIndex >= segments.Length)
+		{
+			return null;
+		}
+
+		var pageSegments = segments[startIndex..].ToArray();
+		var last = pageSegments[^1];
+		if(last.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase))
+		{
+			pageSegments[^1] = last[..^".cshtml".Length];
+		}
+
+		return "/" + string.Join('/', pageSegments);
 	}
 
 	private static int ValidateRazorTags(
@@ -632,11 +712,95 @@ public sealed class MvcRouteValidationHostedService(
 				}
 			}
 
-			// 2. Extract MVC routing attributes.
+			// 2. Extract MVC and Razor Pages routing attributes.
 			var actionAttr = attributes.FirstOrDefault(a => a.Name.Equals("asp-action", StringComparison.OrdinalIgnoreCase));
 			var controllerAttr = attributes.FirstOrDefault(a => a.Name.Equals("asp-controller", StringComparison.OrdinalIgnoreCase));
+			var pageAttr = attributes.FirstOrDefault(a => a.Name.Equals("asp-page", StringComparison.OrdinalIgnoreCase));
+			var pageHandlerAttr = attributes.FirstOrDefault(a => a.Name.Equals("asp-page-handler", StringComparison.OrdinalIgnoreCase));
 			var areaAttr = attributes.FirstOrDefault(a => a.Name.Equals("asp-area", StringComparison.OrdinalIgnoreCase))
 				?? attributes.FirstOrDefault(a => a.Name.Equals("asp-route-area", StringComparison.OrdinalIgnoreCase));
+
+			// 2a. Flag conflicting asp-page + asp-action/asp-controller combinations (throws at runtime in ASP.NET Core).
+			if((pageAttr is not null || pageHandlerAttr is not null) &&
+				(actionAttr is not null || controllerAttr is not null))
+			{
+				validated++;
+				int conflictLine = pageAttr?.Line ?? pageHandlerAttr?.Line ?? GetLineNumber(content, tagStart);
+				errors.Add(
+					$"{relativePath}:{conflictLine}: <{tagName}> cannot combine Razor Page attributes ('asp-page'/'asp-page-handler') with MVC attributes ('asp-action'/'asp-controller').");
+				continue;
+			}
+
+			var areaVal = ClassifyRazorAttributeValue(areaAttr?.Value);
+			var areaTarget = areaVal.Kind switch
+			{
+				ValueKind.Missing => AreaTarget.Exact(viewContext.Area),
+				ValueKind.Literal => AreaTarget.Exact(areaVal.LiteralValue!),
+				_ => AreaTarget.Any()
+			};
+
+			// 2b. Validate Razor Pages routing attributes (asp-page / asp-page-handler).
+			if(pageAttr is not null || pageHandlerAttr is not null)
+			{
+				var pageVal = ClassifyRazorAttributeValue(pageAttr?.Value);
+				var handlerVal = ClassifyRazorAttributeValue(pageHandlerAttr?.Value);
+				int pageLine = pageAttr?.Line ?? pageHandlerAttr?.Line ?? GetLineNumber(content, tagStart);
+
+				string? resolvedPagePath = null;
+				if(pageVal.Kind == ValueKind.Literal)
+				{
+					var ambientPageForRelative = !areaTarget.IsAny &&
+						string.Equals(areaTarget.Name, viewContext.Area, StringComparison.OrdinalIgnoreCase)
+							? viewContext.PagePath
+							: null;
+					resolvedPagePath = ResolvePagePath(pageVal.LiteralValue, ambientPageForRelative);
+				}
+				else if(pageVal.Kind == ValueKind.Missing)
+				{
+					if(!areaTarget.IsAny &&
+						string.Equals(areaTarget.Name, viewContext.Area, StringComparison.OrdinalIgnoreCase))
+					{
+						resolvedPagePath = viewContext.PagePath;
+					}
+				}
+
+				if(!string.IsNullOrEmpty(resolvedPagePath))
+				{
+					string? literalHandler = handlerVal.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(handlerVal.LiteralValue)
+						? handlerVal.LiteralValue
+						: null;
+
+					var snippet = pageAttr is not null
+						? $"<{tagName} asp-page=\"{pageAttr.Value}\">"
+						: $"<{tagName} asp-page-handler=\"{pageHandlerAttr?.Value}\">";
+
+					validated++;
+					ValidatePageTarget(
+						relativePath,
+						pageLine,
+						snippet,
+						areaTarget,
+						resolvedPagePath,
+						literalHandler,
+						catalog,
+						errors);
+
+					if(handlerVal.Kind != ValueKind.Skipped)
+					{
+						validated += ValidateAspPageRouteParameters(
+							attributes,
+							tagName,
+							relativePath,
+							areaTarget,
+							resolvedPagePath,
+							literalHandler,
+							catalog,
+							errors);
+					}
+				}
+
+				continue;
+			}
 
 			if(actionAttr is null && controllerAttr is null)
 			{
@@ -645,14 +809,6 @@ public sealed class MvcRouteValidationHostedService(
 
 			var actionVal = ClassifyRazorAttributeValue(actionAttr?.Value);
 			var controllerVal = ClassifyRazorAttributeValue(controllerAttr?.Value);
-			var areaVal = ClassifyRazorAttributeValue(areaAttr?.Value);
-
-			var areaTarget = areaVal.Kind switch
-			{
-				ValueKind.Missing => AreaTarget.Exact(viewContext.Area),
-				ValueKind.Literal => AreaTarget.Exact(areaVal.LiteralValue!),
-				_ => AreaTarget.Any()
-			};
 
 			ControllerTarget controllerTarget = controllerVal.Kind switch
 			{
@@ -780,6 +936,86 @@ public sealed class MvcRouteValidationHostedService(
 					.OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
 				errors.Add(
 					$"{relativePath}:{attr.Line}: <{tagName} {attr.Name}=\"{attr.Value}\"> — Parameter '{paramName}' does not match any parameter on action '{actionName}' of controller '{controllerName}' ({FormatArea(areaName)}). " +
+					$"Available parameters: [{string.Join(", ", available)}].");
+			}
+		}
+
+		return validated;
+	}
+
+	private static int ValidateAspPageRouteParameters(
+		List<HtmlAttribute> attributes,
+		string tagName,
+		string relativePath,
+		AreaTarget areaTarget,
+		string pagePath,
+		string? handlerName,
+		ActionCatalog catalog,
+		List<string> errors)
+	{
+		int validated = 0;
+
+		foreach(var attr in attributes)
+		{
+			if(!attr.Name.StartsWith("asp-route-", StringComparison.OrdinalIgnoreCase) ||
+				attr.Name.Equals("asp-route-area", StringComparison.OrdinalIgnoreCase) ||
+				attr.Name.Equals("asp-route-areas", StringComparison.OrdinalIgnoreCase) ||
+				attr.Name.Equals("asp-route-handler", StringComparison.OrdinalIgnoreCase))
+			{
+				continue;
+			}
+
+			var paramName = attr.Name["asp-route-".Length..];
+			if(string.IsNullOrWhiteSpace(paramName))
+			{
+				continue;
+			}
+
+			if(areaTarget.IsAny)
+			{
+				var matchingAreas = catalog.GetAreasForPage(pagePath)
+					.Where(a => catalog.PageHasCompiledMetadata(a, pagePath))
+					.ToList();
+				if(matchingAreas.Count == 0)
+				{
+					continue;
+				}
+
+				validated++;
+				if(!matchingAreas.Any(a => catalog.PageAcceptsRouteParameter(a, pagePath, handlerName, paramName)))
+				{
+					var available = matchingAreas
+						.SelectMany(a => catalog.GetPageParameters(a, pagePath, handlerName))
+						.Distinct(StringComparer.OrdinalIgnoreCase)
+						.OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+					var handlerDesc = string.IsNullOrEmpty(handlerName) ? "" : $" (handler '{handlerName}')";
+					errors.Add(
+						$"{relativePath}:{attr.Line}: <{tagName} {attr.Name}=\"{attr.Value}\"> — Parameter '{paramName}' does not match any route, handler, or bound parameter on Razor Page '{pagePath}'{handlerDesc}. " +
+						$"Available parameters: [{string.Join(", ", available)}].");
+				}
+
+				continue;
+			}
+
+			var areaName = areaTarget.Name!;
+			if(!catalog.PageExists(areaName, pagePath) || !catalog.PageHasCompiledMetadata(areaName, pagePath))
+			{
+				continue;
+			}
+
+			if(!string.IsNullOrEmpty(handlerName) && !catalog.PageHandlerExists(areaName, pagePath, handlerName))
+			{
+				continue;
+			}
+
+			validated++;
+			if(!catalog.PageAcceptsRouteParameter(areaName, pagePath, handlerName, paramName))
+			{
+				var available = catalog.GetPageParameters(areaName, pagePath, handlerName)
+					.OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+				var handlerDesc = string.IsNullOrEmpty(handlerName) ? "" : $" (handler '{handlerName}')";
+				errors.Add(
+					$"{relativePath}:{attr.Line}: <{tagName} {attr.Name}=\"{attr.Value}\"> — Parameter '{paramName}' does not match any route, handler, or bound parameter on Razor Page '{pagePath}'{handlerDesc} ({FormatArea(areaName)}). " +
 					$"Available parameters: [{string.Join(", ", available)}].");
 			}
 		}
@@ -1121,6 +1357,166 @@ public sealed class MvcRouteValidationHostedService(
 		return validated;
 	}
 
+	private static int ValidateCSharpPageCalls(
+		string content,
+		string relativePath,
+		bool isRazorFile,
+		List<EnclosingControllerSpan>? enclosingControllers,
+		List<EnclosingPageSpan>? enclosingPages,
+		ViewContext? razorContext,
+		ActionCatalog catalog,
+		List<string> errors)
+	{
+		int validated = 0;
+
+		foreach(Match match in CSharpPageRouteCallRegex.Matches(content))
+		{
+			var methodName = match.Groups["ctor"].Success
+				? "RedirectToPageResult"
+				: Regex.Replace(match.Groups["target"].Value, @"\s+", "");
+
+			int openParenIndex = match.Index + match.Length - 1;
+			if(!TryExtractArgumentList(content, openParenIndex, out var rawArgs))
+			{
+				continue;
+			}
+
+			if(rawArgs.Count == 0)
+			{
+				continue;
+			}
+
+			var parsed = ParsePageCallArguments(methodName, rawArgs);
+			if(parsed is null)
+			{
+				continue;
+			}
+
+			int line = GetLineNumber(content, match.Index);
+			var enclosingPage = FindEnclosingPageAt(enclosingPages, match.Index);
+			var enclosingController = FindEnclosingControllerAt(enclosingControllers, match.Index);
+
+			string? ambientArea = isRazorFile
+				? razorContext?.Area
+				: enclosingPage?.Area ?? enclosingController?.Area;
+			string? ambientPagePath = isRazorFile
+				? razorContext?.PagePath
+				: enclosingPage?.ViewEnginePath;
+
+			var areaTarget = parsed.Area.Kind switch
+			{
+				ValueKind.Literal => AreaTarget.Exact(parsed.Area.LiteralValue!),
+				ValueKind.Skipped => AreaTarget.Any(),
+				_ => ambientArea is not null ? AreaTarget.Exact(ambientArea) : AreaTarget.Any()
+			};
+
+			string? resolvedPagePath = null;
+			if(parsed.Page.Kind == ValueKind.Literal)
+			{
+				var ambientPageForRelative = !areaTarget.IsAny &&
+					ambientArea is not null &&
+					string.Equals(areaTarget.Name, ambientArea, StringComparison.OrdinalIgnoreCase)
+						? ambientPagePath
+						: null;
+				resolvedPagePath = ResolvePagePath(parsed.Page.LiteralValue, ambientPageForRelative);
+			}
+			else if(parsed.Page.Kind == ValueKind.Missing)
+			{
+				if(!areaTarget.IsAny &&
+					ambientArea is not null &&
+					string.Equals(areaTarget.Name, ambientArea, StringComparison.OrdinalIgnoreCase))
+				{
+					resolvedPagePath = ambientPagePath;
+				}
+			}
+
+			if(string.IsNullOrEmpty(resolvedPagePath))
+			{
+				continue;
+			}
+
+			string? literalHandler = parsed.Handler.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(parsed.Handler.LiteralValue)
+				? parsed.Handler.LiteralValue
+				: null;
+
+			validated++;
+			ValidatePageTarget(
+				relativePath,
+				line,
+				$"{methodName}(...)",
+				areaTarget,
+				resolvedPagePath,
+				literalHandler,
+				catalog,
+				errors);
+		}
+
+		return validated;
+	}
+
+	private static ParsedPageCall? ParsePageCallArguments(string methodName, List<string> rawArgs)
+	{
+		var args = rawArgs.Select(ParseNamedArgument).ToList();
+
+		int pagePos;
+		int handlerPos;
+		int routeValuesPos;
+
+		switch(methodName)
+		{
+			case "GetPathByPage":
+			case "GetUriByPage":
+				bool firstLooksLikeHttpContext = args.Count > 0 &&
+					args[0].Name is null &&
+					ClassifyCSharpValue(args[0].Expression).Kind == ValueKind.Skipped &&
+					!args[0].Expression.Contains("nameof", StringComparison.Ordinal);
+				pagePos = firstLooksLikeHttpContext ? 1 : 0;
+				handlerPos = pagePos + 1;
+				routeValuesPos = pagePos + 2;
+				break;
+
+			default:
+				// RedirectToPage*, RedirectToPageResult, Url.Page, Url.PageLink
+				pagePos = 0;
+				handlerPos = 1;
+				routeValuesPos = 2;
+				break;
+		}
+
+		var pageArg = FindArgument(args, pagePos, "pageName", "page");
+		var handlerArg = FindArgument(args, handlerPos, "pageHandler", "handler");
+		var routeValuesArg = FindArgument(args, routeValuesPos, "routeValues", "values");
+
+		// Handle RedirectToPage(new { id }) where 1st positional arg is routeValues, not pageName.
+		if(pageArg is not null &&
+			pageArg.Name is null &&
+			IsLikelyRouteValuesOrObjectExpression(pageArg.Expression))
+		{
+			routeValuesArg ??= pageArg;
+			pageArg = null;
+		}
+
+		// Handle RedirectToPage("/Index", new { id }) where 2nd positional arg is routeValues, not pageHandler.
+		if(handlerArg is not null &&
+			handlerArg.Name is null &&
+			IsLikelyRouteValuesOrObjectExpression(handlerArg.Expression))
+		{
+			routeValuesArg ??= handlerArg;
+			handlerArg = null;
+		}
+
+		var pageVal = pageArg is null ? ClassifiedValue.Missing() : ClassifyCSharpValue(pageArg.Expression);
+		var handlerVal = handlerArg is null ? ClassifiedValue.Missing() : ClassifyCSharpValue(handlerArg.Expression);
+		var areaVal = routeValuesArg is null ? ClassifiedValue.Missing() : ExtractAreaFromRouteValues(routeValuesArg.Expression);
+
+		if(pageVal.Kind == ValueKind.Missing && handlerVal.Kind == ValueKind.Missing)
+		{
+			return null;
+		}
+
+		return new ParsedPageCall(pageVal, handlerVal, areaVal);
+	}
+
 	private static int ValidateViewCalls(
 		string content,
 		string relativePath,
@@ -1363,6 +1759,44 @@ public sealed class MvcRouteValidationHostedService(
 		if(!string.IsNullOrEmpty(currentViewDir))
 		{
 			AddUnique(dirs, NormalizeRelativePath(currentViewDir));
+		}
+
+		if(viewContext.IsRazorPage)
+		{
+			var pagesRoot = !string.IsNullOrEmpty(viewContext.Area)
+				? NormalizeRelativePath($"Areas/{viewContext.Area}/Pages")
+				: "Pages";
+
+			// Razor Pages walks up parent directories from the current page folder to the Pages root.
+			if(!string.IsNullOrEmpty(currentViewDir))
+			{
+				var cursor = NormalizeRelativePath(currentViewDir);
+				while(!string.IsNullOrEmpty(cursor))
+				{
+					AddUnique(dirs, cursor);
+					if(cursor.Equals(pagesRoot, StringComparison.OrdinalIgnoreCase))
+					{
+						break;
+					}
+
+					int lastSlash = cursor.LastIndexOf('/');
+					if(lastSlash < 0)
+					{
+						break;
+					}
+					cursor = cursor[..lastSlash];
+				}
+			}
+
+			if(!string.IsNullOrEmpty(viewContext.Area))
+			{
+				AddUnique(dirs, NormalizeRelativePath($"Areas/{viewContext.Area}/Pages/Shared"));
+				AddUnique(dirs, NormalizeRelativePath($"Areas/{viewContext.Area}/Views/Shared"));
+			}
+
+			AddUnique(dirs, "Pages/Shared");
+			AddUnique(dirs, "Views/Shared");
+			return dirs;
 		}
 
 		if(!string.IsNullOrEmpty(viewContext.Area))
@@ -1772,6 +2206,93 @@ public sealed class MvcRouteValidationHostedService(
 		}
 	}
 
+	private static void ValidatePageTarget(
+		string relativePath,
+		int line,
+		string snippet,
+		AreaTarget areaTarget,
+		string pagePath,
+		string? handlerName,
+		ActionCatalog catalog,
+		List<string> errors)
+	{
+		if(areaTarget.IsAny)
+		{
+			var matchingAreas = catalog.GetAreasForPage(pagePath);
+			if(matchingAreas.Count == 0)
+			{
+				errors.Add($"{relativePath}:{line}: {snippet} — Razor Page '{pagePath}' does not exist in any area.");
+				return;
+			}
+
+			if(!string.IsNullOrEmpty(handlerName) &&
+				!matchingAreas.Any(a => catalog.PageHandlerExists(a, pagePath, handlerName)))
+			{
+				var available = matchingAreas
+					.SelectMany(a => catalog.GetPageHandlers(a, pagePath).Select(h => string.IsNullOrEmpty(a) ? h : $"{a}:{h}"))
+					.Distinct(StringComparer.OrdinalIgnoreCase)
+					.OrderBy(h => h, StringComparer.OrdinalIgnoreCase);
+				errors.Add(
+					$"{relativePath}:{line}: {snippet} — Handler '{handlerName}' does not exist on Razor Page '{pagePath}' in any area. " +
+					$"Available handlers: [{string.Join(", ", available)}].");
+			}
+			return;
+		}
+
+		var areaName = areaTarget.Name!;
+		if(!catalog.PageExists(areaName, pagePath))
+		{
+			var availablePages = catalog.GetPages(areaName).OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+			errors.Add(
+				$"{relativePath}:{line}: {snippet} — Razor Page '{pagePath}' does not exist in {FormatArea(areaName)}. " +
+				$"Available pages: [{string.Join(", ", availablePages)}].");
+			return;
+		}
+
+		if(!string.IsNullOrEmpty(handlerName) && !catalog.PageHandlerExists(areaName, pagePath, handlerName))
+		{
+			var availableHandlers = catalog.GetPageHandlers(areaName, pagePath).OrderBy(h => h, StringComparer.OrdinalIgnoreCase);
+			errors.Add(
+				$"{relativePath}:{line}: {snippet} — Handler '{handlerName}' does not exist on Razor Page '{pagePath}' ({FormatArea(areaName)}). " +
+				$"Available handlers: [{string.Join(", ", availableHandlers)}].");
+		}
+	}
+
+	private static string? ResolvePagePath(string? pageName, string? ambientPagePath)
+	{
+		if(string.IsNullOrWhiteSpace(pageName))
+		{
+			return string.IsNullOrWhiteSpace(ambientPagePath) ? null : NormalizePagePath(ambientPagePath);
+		}
+
+		var trimmed = pageName.Trim().Replace('\\', '/');
+		if(trimmed.StartsWith('/'))
+		{
+			return NormalizePagePath(trimmed);
+		}
+
+		if(!string.IsNullOrWhiteSpace(ambientPagePath))
+		{
+			var normalizedAmbient = NormalizePagePath(ambientPagePath);
+			int lastSlash = normalizedAmbient.LastIndexOf('/');
+			var ambientDir = lastSlash > 0 ? normalizedAmbient[..lastSlash] : "";
+			return NormalizePagePath($"{ambientDir}/{trimmed}");
+		}
+
+		return NormalizePagePath("/" + trimmed);
+	}
+
+	private static string NormalizePagePath(string? pagePath)
+	{
+		if(string.IsNullOrWhiteSpace(pagePath))
+		{
+			return "";
+		}
+
+		var normalized = NormalizeRelativePath(pagePath);
+		return string.IsNullOrEmpty(normalized) ? "/" : "/" + normalized;
+	}
+
 	private static string FormatArea(string area)
 	{
 		return string.IsNullOrEmpty(area) ? "root (no area)" : $"Area '{area}'";
@@ -2062,6 +2583,65 @@ public sealed class MvcRouteValidationHostedService(
 		}
 
 		EnclosingControllerSpan? best = null;
+		foreach(var span in spans)
+		{
+			if(offset >= span.Start && offset <= span.End)
+			{
+				if(best is null || (span.End - span.Start) < (best.End - best.Start))
+				{
+					best = span;
+				}
+			}
+		}
+
+		return best?.Identity;
+	}
+
+	private static List<EnclosingPageSpan> FindEnclosingPageModels(string strippedCSharp, ActionCatalog catalog)
+	{
+		var spans = new List<EnclosingPageSpan>();
+		if(!catalog.HasPages)
+		{
+			return spans;
+		}
+
+		var nsMatch = NamespaceRegex.Match(strippedCSharp);
+		var fileNamespace = nsMatch.Success ? nsMatch.Groups[1].Value : "";
+
+		foreach(Match classMatch in ClassDeclarationRegex.Matches(strippedCSharp))
+		{
+			var className = classMatch.Groups[1].Value;
+			if(!catalog.TryGetPageByType(fileNamespace, className, out var identity))
+			{
+				continue;
+			}
+
+			int braceStart = FindClassBodyOpenBrace(strippedCSharp, classMatch.Index + classMatch.Length);
+			if(braceStart < 0)
+			{
+				continue;
+			}
+
+			int braceEnd = FindMatchingCloseBrace(strippedCSharp, braceStart);
+			if(braceEnd < 0)
+			{
+				continue;
+			}
+
+			spans.Add(new EnclosingPageSpan(braceStart, braceEnd, identity));
+		}
+
+		return spans;
+	}
+
+	private static PageIdentity? FindEnclosingPageAt(List<EnclosingPageSpan>? spans, int offset)
+	{
+		if(spans is null || spans.Count == 0)
+		{
+			return null;
+		}
+
+		EnclosingPageSpan? best = null;
 		foreach(var span in spans)
 		{
 			if(offset >= span.Start && offset <= span.End)
@@ -2425,10 +3005,13 @@ public sealed class MvcRouteValidationHostedService(
 
 	private sealed record HtmlAttribute(string Name, string? Value, int Line);
 	private sealed record NamedArgument(string? Name, string Expression);
-	private sealed record ViewContext(string Area, string? Controller);
+	private sealed record ViewContext(string Area, string? Controller, string? PagePath = null, bool IsRazorPage = false);
 	private sealed record ControllerIdentity(string Area, string Controller);
+	private sealed record PageIdentity(string Area, string ViewEnginePath);
 	private sealed record EnclosingControllerSpan(int Start, int End, ControllerIdentity Identity);
+	private sealed record EnclosingPageSpan(int Start, int End, PageIdentity Identity);
 	private sealed record ParsedCall(ClassifiedValue Action, ClassifiedValue Controller, ClassifiedValue Area);
+	private sealed record ParsedPageCall(ClassifiedValue Page, ClassifiedValue Handler, ClassifiedValue Area);
 	private sealed record ParsedRazorFile(string RelativePath, string StrippedRazor, ViewContext ViewContext, LayoutAssignment LayoutAssignment);
 
 	private enum LayoutAssignmentKind
@@ -2487,7 +3070,14 @@ public sealed class MvcRouteValidationHostedService(
 		private readonly Dictionary<(string Area, string Controller, string Action), ActionParameterSet> _actionParameters = new(new ActionKeyComparer());
 		private readonly Dictionary<(string Namespace, string ClassName), ControllerIdentity> _byType = new(new NamespaceClassComparer());
 
-		public static ActionCatalog Build(IActionDescriptorCollectionProvider provider)
+		private readonly Dictionary<string, Dictionary<string, PageEntry>> _pagesByArea = new(StringComparer.OrdinalIgnoreCase);
+		private readonly Dictionary<(string Namespace, string ClassName), PageIdentity> _pagesByType = new(new NamespaceClassComparer());
+		private readonly Dictionary<string, PageIdentity> _pagesByRelativePath = new(StringComparer.OrdinalIgnoreCase);
+
+		public static async Task<ActionCatalog> BuildAsync(
+			IActionDescriptorCollectionProvider provider,
+			PageLoader? pageLoader,
+			CancellationToken cancellationToken)
 		{
 			var catalog = new ActionCatalog();
 
@@ -2526,53 +3116,169 @@ public sealed class MvcRouteValidationHostedService(
 				catalog._byType[(typeInfo.Namespace ?? "", typeInfo.Name)] = new ControllerIdentity(area, controller);
 			}
 
+			foreach(var pageDescriptor in provider.ActionDescriptors.Items.OfType<PageActionDescriptor>())
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+
+				var area = !string.IsNullOrWhiteSpace(pageDescriptor.AreaName)
+					? pageDescriptor.AreaName
+					: pageDescriptor.RouteValues.TryGetValue("area", out var areaValue) && !string.IsNullOrWhiteSpace(areaValue)
+						? areaValue
+						: "";
+				var viewEnginePath = NormalizePagePath(pageDescriptor.ViewEnginePath);
+				if(string.IsNullOrEmpty(viewEnginePath))
+				{
+					continue;
+				}
+
+				if(!catalog._pagesByArea.TryGetValue(area, out var pages))
+				{
+					pages = new Dictionary<string, PageEntry>(StringComparer.OrdinalIgnoreCase);
+					catalog._pagesByArea[area] = pages;
+				}
+
+				if(!pages.TryGetValue(viewEnginePath, out var entry))
+				{
+					entry = new PageEntry();
+					pages[viewEnginePath] = entry;
+				}
+
+				CollectRouteTemplateParameters(pageDescriptor.AttributeRouteInfo?.Template, entry.BaseParameters);
+
+				if(!string.IsNullOrWhiteSpace(pageDescriptor.RelativePath))
+				{
+					var normalizedRelPath = NormalizeRelativePath(pageDescriptor.RelativePath.TrimStart('/'));
+					if(!string.IsNullOrEmpty(normalizedRelPath))
+					{
+						catalog._pagesByRelativePath[normalizedRelPath] = new PageIdentity(area, viewEnginePath);
+					}
+				}
+
+				CompiledPageActionDescriptor? compiled = pageDescriptor as CompiledPageActionDescriptor;
+				if(compiled is null && pageLoader is not null)
+				{
+					compiled = await pageLoader.LoadAsync(pageDescriptor, EndpointMetadataCollection.Empty);
+				}
+
+				if(compiled is not null)
+				{
+					entry.HasCompiledMetadata = true;
+					CollectCompiledPageMetadata(compiled, entry, area, viewEnginePath, catalog);
+				}
+			}
+
 			return catalog;
+		}
+
+		private static void CollectCompiledPageMetadata(
+			CompiledPageActionDescriptor compiled,
+			PageEntry entry,
+			string area,
+			string viewEnginePath,
+			ActionCatalog catalog)
+		{
+			var identity = new PageIdentity(area, viewEnginePath);
+
+			if(compiled.ModelTypeInfo is not null)
+			{
+				catalog._pagesByType[(compiled.ModelTypeInfo.Namespace ?? "", compiled.ModelTypeInfo.Name)] = identity;
+			}
+
+			if(compiled.HandlerTypeInfo is not null)
+			{
+				catalog._pagesByType[(compiled.HandlerTypeInfo.Namespace ?? "", compiled.HandlerTypeInfo.Name)] = identity;
+			}
+
+			if(compiled.BoundProperties is not null)
+			{
+				foreach(var prop in compiled.BoundProperties)
+				{
+					CollectParameterDescriptor(prop, entry.BaseParameters);
+				}
+			}
+
+			if(compiled.HandlerMethods is not null)
+			{
+				foreach(var handler in compiled.HandlerMethods)
+				{
+					var handlerName = handler.Name ?? "";
+					if(!string.IsNullOrEmpty(handlerName))
+					{
+						entry.Handlers.Add(handlerName);
+					}
+
+					if(!entry.HandlerParameters.TryGetValue(handlerName, out var handlerParamSet))
+					{
+						handlerParamSet = new ActionParameterSet();
+						entry.HandlerParameters[handlerName] = handlerParamSet;
+					}
+
+					if(handler.Parameters is not null)
+					{
+						foreach(var param in handler.Parameters)
+						{
+							CollectParameterDescriptor(param, handlerParamSet);
+						}
+					}
+				}
+			}
 		}
 
 		private static void CollectActionParameters(ControllerActionDescriptor descriptor, ActionParameterSet paramSet)
 		{
-			var template = descriptor.AttributeRouteInfo?.Template;
-			if(!string.IsNullOrWhiteSpace(template))
-			{
-				foreach(Match match in RouteTemplateParameterRegex.Matches(template))
-				{
-					paramSet.Names.Add(match.Groups["name"].Value);
-				}
-			}
+			CollectRouteTemplateParameters(descriptor.AttributeRouteInfo?.Template, paramSet);
 
 			foreach(var parameter in descriptor.Parameters)
 			{
-				if(parameter.BindingInfo?.BindingSource == BindingSource.Services ||
-					parameter.ParameterType == typeof(CancellationToken))
-				{
-					continue;
-				}
+				CollectParameterDescriptor(parameter, paramSet);
+			}
+		}
 
-				if(!string.IsNullOrWhiteSpace(parameter.Name))
-				{
-					paramSet.Names.Add(parameter.Name);
-				}
+		private static void CollectRouteTemplateParameters(string? template, ActionParameterSet paramSet)
+		{
+			if(string.IsNullOrWhiteSpace(template))
+			{
+				return;
+			}
 
-				if(!string.IsNullOrWhiteSpace(parameter.BindingInfo?.BinderModelName))
-				{
-					paramSet.Names.Add(parameter.BindingInfo.BinderModelName);
-				}
+			foreach(Match match in RouteTemplateParameterRegex.Matches(template))
+			{
+				paramSet.Names.Add(match.Groups["name"].Value);
+			}
+		}
 
-				var paramType = Nullable.GetUnderlyingType(parameter.ParameterType) ?? parameter.ParameterType;
-				if(IsDictionaryType(paramType))
-				{
-					paramSet.AllowAny = true;
-					continue;
-				}
+		private static void CollectParameterDescriptor(Microsoft.AspNetCore.Mvc.Abstractions.ParameterDescriptor parameter, ActionParameterSet paramSet)
+		{
+			if(parameter.BindingInfo?.BindingSource == BindingSource.Services ||
+				parameter.ParameterType == typeof(CancellationToken))
+			{
+				return;
+			}
 
-				if(!IsSimpleType(paramType))
+			if(!string.IsNullOrWhiteSpace(parameter.Name))
+			{
+				paramSet.Names.Add(parameter.Name);
+			}
+
+			if(!string.IsNullOrWhiteSpace(parameter.BindingInfo?.BinderModelName))
+			{
+				paramSet.Names.Add(parameter.BindingInfo.BinderModelName);
+			}
+
+			var paramType = Nullable.GetUnderlyingType(parameter.ParameterType) ?? parameter.ParameterType;
+			if(IsDictionaryType(paramType))
+			{
+				paramSet.AllowAny = true;
+				return;
+			}
+
+			if(!IsSimpleType(paramType))
+			{
+				foreach(var prop in paramType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
 				{
-					foreach(var prop in paramType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+					if(prop.CanWrite && prop.GetIndexParameters().Length == 0)
 					{
-						if(prop.CanWrite && prop.GetIndexParameters().Length == 0)
-						{
-							paramSet.Names.Add(prop.Name);
-						}
+						paramSet.Names.Add(prop.Name);
 					}
 				}
 			}
@@ -2667,6 +3373,120 @@ public sealed class MvcRouteValidationHostedService(
 			return _areas.TryGetValue(area, out var controllers) && controllers.TryGetValue(controller, out var actions)
 				? actions
 				: [];
+		}
+
+		public bool HasPages => _pagesByArea.Values.Any(pages => pages.Count > 0);
+
+		public bool TryGetPageByType(string ns, string className, out PageIdentity identity)
+		{
+			return _pagesByType.TryGetValue((ns, className), out identity!);
+		}
+
+		public bool TryGetPageByRelativePath(string relativePath, out PageIdentity identity)
+		{
+			return _pagesByRelativePath.TryGetValue(relativePath, out identity!);
+		}
+
+		public bool PageExists(string area, string pagePath)
+		{
+			return _pagesByArea.TryGetValue(area, out var pages) && pages.ContainsKey(pagePath);
+		}
+
+		public List<string> GetAreasForPage(string pagePath)
+		{
+			return _pagesByArea
+				.Where(kvp => kvp.Value.ContainsKey(pagePath))
+				.Select(kvp => kvp.Key)
+				.ToList();
+		}
+
+		public IEnumerable<string> GetPages(string area)
+		{
+			return _pagesByArea.TryGetValue(area, out var pages) ? pages.Keys : [];
+		}
+
+		public bool PageHasCompiledMetadata(string area, string pagePath)
+		{
+			return _pagesByArea.TryGetValue(area, out var pages) &&
+				pages.TryGetValue(pagePath, out var entry) &&
+				entry.HasCompiledMetadata;
+		}
+
+		public bool PageHandlerExists(string area, string pagePath, string handlerName)
+		{
+			if(!_pagesByArea.TryGetValue(area, out var pages) ||
+				!pages.TryGetValue(pagePath, out var entry))
+			{
+				return false;
+			}
+
+			return !entry.HasCompiledMetadata || entry.Handlers.Contains(handlerName);
+		}
+
+		public IEnumerable<string> GetPageHandlers(string area, string pagePath)
+		{
+			return _pagesByArea.TryGetValue(area, out var pages) && pages.TryGetValue(pagePath, out var entry)
+				? entry.Handlers
+				: [];
+		}
+
+		public bool PageAcceptsRouteParameter(string area, string pagePath, string? handlerName, string paramName)
+		{
+			if(!_pagesByArea.TryGetValue(area, out var pages) ||
+				!pages.TryGetValue(pagePath, out var entry))
+			{
+				return false;
+			}
+
+			if(!entry.HasCompiledMetadata)
+			{
+				return true;
+			}
+
+			if(entry.BaseParameters.AllowAny || entry.BaseParameters.Names.Contains(paramName))
+			{
+				return true;
+			}
+
+			if(!string.IsNullOrEmpty(handlerName))
+			{
+				return entry.HandlerParameters.TryGetValue(handlerName, out var handlerParams) &&
+					(handlerParams.AllowAny || handlerParams.Names.Contains(paramName));
+			}
+
+			if(entry.HandlerParameters.TryGetValue("", out var defaultParams) &&
+				(defaultParams.AllowAny || defaultParams.Names.Contains(paramName)))
+			{
+				return true;
+			}
+
+			return false;
+		}
+
+		public IEnumerable<string> GetPageParameters(string area, string pagePath, string? handlerName)
+		{
+			if(!_pagesByArea.TryGetValue(area, out var pages) ||
+				!pages.TryGetValue(pagePath, out var entry))
+			{
+				return [];
+			}
+
+			var names = new HashSet<string>(entry.BaseParameters.Names, StringComparer.OrdinalIgnoreCase);
+			var key = handlerName ?? "";
+			if(entry.HandlerParameters.TryGetValue(key, out var handlerParams))
+			{
+				names.UnionWith(handlerParams.Names);
+			}
+
+			return names;
+		}
+
+		private sealed class PageEntry
+		{
+			public bool HasCompiledMetadata { get; set; }
+			public HashSet<string> Handlers { get; } = new(StringComparer.OrdinalIgnoreCase);
+			public ActionParameterSet BaseParameters { get; } = new();
+			public Dictionary<string, ActionParameterSet> HandlerParameters { get; } = new(StringComparer.OrdinalIgnoreCase);
 		}
 
 		private sealed class ActionParameterSet

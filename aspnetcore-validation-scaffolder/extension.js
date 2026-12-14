@@ -3,42 +3,15 @@ const fs = require('fs');
 const path = require('path');
 const {
 	isWebSdkCsproj,
-	getMissingValidationFiles,
+	hasLayoutFile,
 	scaffoldProject
 } = require('./scaffolder');
 
-const DISMISSED_STATE_KEY = 'aspnetcoreValidation.dismissedProjects';
 const EXCLUDE_GLOB = '**/{bin,obj,node_modules,.git,.vs}/**';
-const WATCH_DEBOUNCE_MS = 500;
-
-/** @param {string} filePath */
-function normalizeKey(filePath) {
-	return path.resolve(filePath).toLowerCase();
-}
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
 	const templatesDir = path.join(context.extensionPath, 'templates');
-
-	/** @type {Set<string>} */
-	const inFlightPrompts = new Set();
-	/** @type {Set<string>} */
-	const sessionSkipped = new Set();
-	/** @type {Map<string, NodeJS.Timeout>} */
-	const debounceTimers = new Map();
-
-	/** @returns {Set<string>} */
-	function getDismissedSet() {
-		const saved = context.workspaceState.get(DISMISSED_STATE_KEY, []);
-		return new Set(Array.isArray(saved) ? saved : []);
-	}
-
-	/** @param {string} projectKey */
-	async function markDismissed(projectKey) {
-		const dismissed = getDismissedSet();
-		dismissed.add(projectKey);
-		await context.workspaceState.update(DISMISSED_STATE_KEY, Array.from(dismissed));
-	}
 
 	/**
 	 * Reads a .csproj and returns true if it uses Microsoft.NET.Sdk.Web.
@@ -62,7 +35,30 @@ function activate(context) {
 		const projectDir = path.dirname(csprojPath);
 		const projectName = path.basename(csprojPath, '.csproj');
 
-		const result = await scaffoldProject(projectDir, templatesDir, csprojPath);
+		/** @type {'Views' | 'Pages' | null} */
+		let createLayoutIn = null;
+		if (!hasLayoutFile(projectDir)) {
+			const picked = await vscode.window.showQuickPick(
+				[
+					{
+						label: 'Controllers / Views',
+						description: 'AddControllersWithViews() + Views/Shared/_Layout.cshtml',
+						value: /** @type {'Views'} */ ('Views')
+					},
+					{
+						label: 'Razor Pages',
+						description: 'AddRazorPages() + Pages/Shared/_Layout.cshtml',
+						value: /** @type {'Pages'} */ ('Pages')
+					}
+				],
+				{
+					placeHolder: 'No _Layout.cshtml found. Is this project using Controllers/Views or Razor Pages? (Esc to skip)'
+				}
+			);
+			createLayoutIn = picked ? picked.value : null;
+		}
+
+		const result = await scaffoldProject(projectDir, templatesDir, csprojPath, { createLayoutIn });
 		const totalFiles =
 			result.addedValidationFiles.length +
 			result.addedHelperFiles.length +
@@ -72,8 +68,9 @@ function activate(context) {
 			totalFiles === 0 &&
 			result.addedPackages.length === 0 &&
 			result.programCsStatus === 'unchanged' &&
-			!result.layoutUpdated &&
-			result.appSettingsStatus === 'unchanged'
+			result.layoutStatus === 'unchanged' &&
+			result.appSettingsStatus === 'unchanged' &&
+			result.launchSettingsStatus === 'unchanged'
 		) {
 			vscode.window.showInformationMessage(
 				`"${projectName}" already has all validation classes, Serilog, and Program.cs wiring.`
@@ -100,8 +97,11 @@ function activate(context) {
 		if (result.appSettingsStatus !== 'unchanged') {
 			parts.push(`appsettings.json ${result.appSettingsStatus}`);
 		}
-		if (result.layoutUpdated) {
-			parts.push('_Layout.cshtml updated');
+		if (result.layoutStatus !== 'unchanged') {
+			parts.push(`_Layout.cshtml ${result.layoutStatus}`);
+		}
+		if (result.launchSettingsStatus !== 'unchanged') {
+			parts.push(`launchSettings.json ${result.launchSettingsStatus}`);
 		}
 
 		const action = await vscode.window.showInformationMessage(
@@ -113,83 +113,6 @@ function activate(context) {
 			const programUri = vscode.Uri.file(path.join(projectDir, 'Program.cs'));
 			const doc = await vscode.workspace.openTextDocument(programUri);
 			await vscode.window.showTextDocument(doc);
-		}
-	}
-
-	/**
-	 * Inspects a .csproj and prompts the user if it is a Web SDK project missing validation classes.
-	 * @param {string} csprojPath
-	 */
-	async function checkAndPrompt(csprojPath) {
-		const config = vscode.workspace.getConfiguration('aspnetcoreValidation');
-		if (!config.get('autoPrompt', true)) {
-			return;
-		}
-
-		const key = normalizeKey(csprojPath);
-		if (inFlightPrompts.has(key) || sessionSkipped.has(key) || getDismissedSet().has(key)) {
-			return;
-		}
-
-		if (!(await isWebProject(csprojPath))) {
-			return;
-		}
-
-		const projectDir = path.dirname(csprojPath);
-		const missing = await getMissingValidationFiles(projectDir);
-		if (missing.length === 0) {
-			return;
-		}
-
-		inFlightPrompts.add(key);
-		try {
-			const projectName = path.basename(csprojPath, '.csproj');
-			const choice = await vscode.window.showInformationMessage(
-				`ASP.NET Core Web project "${projectName}" is missing ${missing.length} Services/Validation class(es). Add them and wire up Program.cs?`,
-				'Add',
-				'Not Now',
-				"Don't Ask Again"
-			);
-
-			if (choice === 'Add') {
-				await applyScaffolding(csprojPath);
-			} else if (choice === "Don't Ask Again") {
-				await markDismissed(key);
-			} else {
-				sessionSkipped.add(key);
-			}
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			vscode.window.showErrorMessage(`Failed to scaffold validation classes: ${message}`);
-		} finally {
-			inFlightPrompts.delete(key);
-		}
-	}
-
-	/** @param {vscode.Uri} uri */
-	function scheduleCheck(uri) {
-		if (!uri || uri.scheme !== 'file') {
-			return;
-		}
-		const fsPath = uri.fsPath;
-		const key = normalizeKey(fsPath);
-		const existing = debounceTimers.get(key);
-		if (existing) {
-			clearTimeout(existing);
-		}
-
-		const timer = setTimeout(() => {
-			debounceTimers.delete(key);
-			void checkAndPrompt(fsPath);
-		}, WATCH_DEBOUNCE_MS);
-
-		debounceTimers.set(key, timer);
-	}
-
-	async function scanWorkspace() {
-		const uris = await vscode.workspace.findFiles('**/*.csproj', EXCLUDE_GLOB);
-		for (const uri of uris) {
-			void checkAndPrompt(uri.fsPath);
 		}
 	}
 
@@ -232,27 +155,7 @@ function activate(context) {
 		}
 	});
 
-	const resetCommand = vscode.commands.registerCommand('aspnetcoreValidation.resetDismissed', async () => {
-		await context.workspaceState.update(DISMISSED_STATE_KEY, []);
-		sessionSkipped.clear();
-		vscode.window.showInformationMessage('Reset dismissed ASP.NET Core Validation prompts.');
-		await scanWorkspace();
-	});
-
-	const watcher = vscode.workspace.createFileSystemWatcher('**/*.csproj');
-	watcher.onDidCreate(scheduleCheck, null, context.subscriptions);
-	watcher.onDidChange(scheduleCheck, null, context.subscriptions);
-
-	context.subscriptions.push(addCommand, resetCommand, watcher, {
-		dispose() {
-			for (const timer of debounceTimers.values()) {
-				clearTimeout(timer);
-			}
-			debounceTimers.clear();
-		}
-	});
-
-	void scanWorkspace();
+	context.subscriptions.push(addCommand);
 }
 
 function deactivate() {}

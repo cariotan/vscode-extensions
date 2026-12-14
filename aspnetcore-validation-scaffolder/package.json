@@ -1,8 +1,8 @@
 {
  "name": "aspnetcore-validation-scaffolder",
  "displayName": "ASP.NET Core Validation Scaffolder",
- "description": "Detects Microsoft.NET.Sdk.Web projects missing Services/Validation classes and offers to scaffold them along with helper files and minimal Program.cs wiring.",
- "version": "1.0.8",
+ "description": "Scaffolds Services/Validation classes, helper files, client scripts, and minimal Program.cs wiring into Microsoft.NET.Sdk.Web projects.",
+ "version": "1.0.12",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
@@ -11,10 +11,7 @@
  "categories": [
   "Other"
  ],
- "activationEvents": [
-  "onStartupFinished",
-  "workspaceContains:**/*.csproj"
- ],
+ "activationEvents": [],
  "main": "./extension.js",
  "scripts": {
   "test": "node --test test/*.test.js",
@@ -26,21 +23,7 @@
    {
     "command": "aspnetcoreValidation.addToProject",
     "title": "ASP.NET Core Validation: Add Validation Services to Project"
-   },
-   {
-    "command": "aspnetcoreValidation.resetDismissed",
-    "title": "ASP.NET Core Validation: Reset Dismissed Prompts"
    }
-  ],
-  "configuration": {
-   "title": "ASP.NET Core Validation Scaffolder",
-   "properties": {
-    "aspnetcoreValidation.autoPrompt": {
-     "type": "boolean",
-     "default": true,
-     "description": "Automatically prompt to add Services/Validation when an ASP.NET Core Web project is detected without them."
-    }
-   }
-  }
+  ]
  }
 }

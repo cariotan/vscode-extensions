@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -158,13 +159,21 @@ function detectIndentUnit(content) {
 /**
  * Produces minimal Program.cs content with validation services and UseCustomHotReload() wired up.
  * @param {string | null} existingContent - null if Program.cs does not exist yet
+ * @param {{ uiKind?: 'Views' | 'Pages' | null }} [options]
  * @returns {{ content: string, changed: boolean }}
  */
-function patchProgramCsContent(existingContent) {
+function patchProgramCsContent(existingContent, options) {
+	const uiKind = options && (options.uiKind === 'Views' || options.uiKind === 'Pages') ? options.uiKind : null;
+
 	if (existingContent === null) {
 		const eol = '\r\n';
-		const content = [
-			'var builder = WebApplication.CreateBuilder(args);',
+		const lines = ['var builder = WebApplication.CreateBuilder(args);'];
+		if (uiKind === 'Pages') {
+			lines.push('builder.Services.AddRazorPages();');
+		} else if (uiKind === 'Views') {
+			lines.push('builder.Services.AddControllersWithViews();');
+		}
+		lines.push(
 			'',
 			'if(builder.Environment.IsDevelopment())',
 			'{',
@@ -182,46 +191,89 @@ function patchProgramCsContent(existingContent) {
 			'',
 			'app.Run();',
 			''
-		].join(eol);
-		return { content, changed: true };
+		);
+		return { content: lines.join(eol), changed: true };
 	}
 
 	const eol = detectEol(existingContent);
 	const indentUnit = detectIndentUnit(existingContent);
 
+	let workingContent = existingContent;
+	let changed = false;
+
 	// Detect builder & app variable names if customized
-	const createBuilderMatch = existingContent.match(
+	const createBuilderLineMatch = workingContent.match(
+		/^([ \t]*)(?:var|WebApplicationBuilder)\s+([A-Za-z_]\w*)\s*=\s*WebApplication\.CreateBuilder\s*\([^)]*\)\s*;[ \t]*$/m
+	);
+	const createBuilderMatch = workingContent.match(
 		/\b(?:var|WebApplicationBuilder)\s+([A-Za-z_]\w*)\s*=\s*WebApplication\.CreateBuilder\s*\(/
 	);
-	const buildMatch = existingContent.match(
+	const initialBuildMatch = workingContent.match(
 		/^([ \t]*)(?:var|WebApplication)\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\.Build\s*\(\s*\)\s*;[ \t]*$/m
 	);
 
-	const builderVar = (buildMatch && buildMatch[3]) || (createBuilderMatch && createBuilderMatch[1]) || 'builder';
-	const appVar = (buildMatch && buildMatch[2]) || 'app';
+	const builderVar =
+		(initialBuildMatch && initialBuildMatch[3]) ||
+		(createBuilderLineMatch && createBuilderLineMatch[2]) ||
+		(createBuilderMatch && createBuilderMatch[1]) ||
+		'builder';
+	const appVar = (initialBuildMatch && initialBuildMatch[2]) || 'app';
+
+	const uiServiceLine =
+		uiKind === 'Pages'
+			? `${builderVar}.Services.AddRazorPages();`
+			: uiKind === 'Views'
+				? `${builderVar}.Services.AddControllersWithViews();`
+				: null;
+
+	const needsUiService =
+		(uiKind === 'Pages' && !/\bAddRazorPages\s*\(/.test(workingContent)) ||
+		(uiKind === 'Views' && !/\bAddControllersWithViews\s*\(/.test(workingContent));
+
+	if (needsUiService && uiServiceLine && createBuilderLineMatch) {
+		const cbIndent = createBuilderLineMatch[1];
+		const insertPos = createBuilderLineMatch.index + createBuilderLineMatch[0].length;
+		workingContent =
+			workingContent.slice(0, insertPos) +
+			`${eol}${cbIndent}${uiServiceLine}` +
+			workingContent.slice(insertPos);
+		changed = true;
+	}
+
+	const buildMatch = workingContent.match(
+		/^([ \t]*)(?:var|WebApplication)\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\.Build\s*\(\s*\)\s*;[ \t]*$/m
+	);
 
 	/** @type {string[]} */
 	const missingPreBuildLines = [];
-	if (!/\bAddHostedService\s*<\s*ConfigurationValidationHostedService\s*>/.test(existingContent)) {
+	if (!/\bAddHostedService\s*<\s*ConfigurationValidationHostedService\s*>/.test(workingContent)) {
 		missingPreBuildLines.push(`${builderVar}.Services.AddHostedService<ConfigurationValidationHostedService>();`);
 	}
-	if (!/\bAddHostedService\s*<\s*MvcRouteValidationHostedService\s*>/.test(existingContent)) {
+	if (!/\bAddHostedService\s*<\s*MvcRouteValidationHostedService\s*>/.test(workingContent)) {
 		missingPreBuildLines.push(`${builderVar}.Services.AddHostedService<MvcRouteValidationHostedService>();`);
 	}
-	if (!/\bReflectionFromServicesValidator\s*\.\s*Validate\s*\(/.test(existingContent)) {
+	if (!/\bReflectionFromServicesValidator\s*\.\s*Validate\s*\(/.test(workingContent)) {
 		missingPreBuildLines.push(`ReflectionFromServicesValidator.Validate(${builderVar}.Services);`);
 	}
-	if (!/\bScopeGetRequiredServiceValidator\s*\.\s*Validate\s*\(/.test(existingContent)) {
+	if (!/\bScopeGetRequiredServiceValidator\s*\.\s*Validate\s*\(/.test(workingContent)) {
 		missingPreBuildLines.push(
 			`ScopeGetRequiredServiceValidator.Validate(${builderVar}.Services, ${builderVar}.Environment.ContentRootPath);`
 		);
 	}
 
-	const needsSerilog = !/\bSetupServices_AddSerilog\s*\(/.test(existingContent);
-	const needsEnsureAppsetting = !/\bEnsureAppsettingConfigured\s*\(/.test(existingContent);
-	const needsHotReload = !/\.\s*UseCustomHotReload\s*\(\s*\)/.test(existingContent);
+	const needsSerilog = !/\bSetupServices_AddSerilog\s*\(/.test(workingContent);
+	const needsEnsureAppsetting = !/\bEnsureAppsettingConfigured\s*\(/.test(workingContent);
+	const needsHotReload = !/\.\s*UseCustomHotReload\s*\(\s*\)/.test(workingContent);
+	const needsFallbackUiService = needsUiService && !createBuilderLineMatch;
 
-	if (missingPreBuildLines.length === 0 && !needsSerilog && !needsEnsureAppsetting && !needsHotReload) {
+	if (
+		!changed &&
+		missingPreBuildLines.length === 0 &&
+		!needsSerilog &&
+		!needsEnsureAppsetting &&
+		!needsHotReload &&
+		!needsFallbackUiService
+	) {
 		return { content: existingContent, changed: false };
 	}
 
@@ -243,8 +295,8 @@ function patchProgramCsContent(existingContent) {
 		const baseIndent = buildMatch[1];
 		const matchIndex = buildMatch.index;
 		const matchedLine = buildMatch[0];
-		const before = existingContent.slice(0, matchIndex);
-		const after = existingContent.slice(matchIndex + matchedLine.length);
+		const before = workingContent.slice(0, matchIndex);
+		const after = workingContent.slice(matchIndex + matchedLine.length);
 
 		/** @type {string[]} */
 		const preBuildParts = [];
@@ -280,14 +332,20 @@ function patchProgramCsContent(existingContent) {
 	}
 
 	// No builder.Build() line yet: append minimal required statements
-	const trimmedEnd = existingContent.replace(/[ \t\r\n]+$/, '');
+	const trimmedEnd = workingContent.replace(/[ \t\r\n]+$/, '');
 	/** @type {string[]} */
 	const sections = [];
 	if (trimmedEnd.length > 0) {
 		sections.push(trimmedEnd);
 	}
 	if (!createBuilderMatch) {
-		sections.push(`var ${builderVar} = WebApplication.CreateBuilder(args);`);
+		const createLine =
+			needsFallbackUiService && uiServiceLine
+				? `var ${builderVar} = WebApplication.CreateBuilder(args);${eol}${uiServiceLine}`
+				: `var ${builderVar} = WebApplication.CreateBuilder(args);`;
+		sections.push(createLine);
+	} else if (needsFallbackUiService && uiServiceLine) {
+		sections.push(uiServiceLine);
 	}
 	if (missingPreBuildLines.length > 0) {
 		sections.push(buildDevBlock(''));
@@ -314,11 +372,45 @@ function patchProgramCsContent(existingContent) {
 
 /**
  * Injects the dev/prod script tags (and @inject IWebHostEnvironment Environment if needed)
- * into an existing _Layout.cshtml if not already present.
- * @param {string} existingContent
+ * into an existing _Layout.cshtml if not already present, or creates a minimal _Layout.cshtml
+ * when existingContent is null.
+ * @param {string | null} existingContent - null if _Layout.cshtml does not exist yet
  * @returns {{ content: string, changed: boolean }}
  */
 function patchLayoutCshtmlContent(existingContent) {
+	if (existingContent === null) {
+		const eol = '\r\n';
+		const content = [
+			'@inject IWebHostEnvironment Environment',
+			'',
+			'<!DOCTYPE html>',
+			'<html lang="en">',
+			'<head>',
+			'\t<meta charset="utf-8" />',
+			'\t<meta name="viewport" content="width=device-width, initial-scale=1.0" />',
+			'\t<title>@ViewData["Title"]</title>',
+			'\t@if(Environment.IsDevelopment())',
+			'\t{',
+			"\t\t<script src='~/js/custom-hotreload.js' asp-append-version='true'></script>",
+			"\t\t<script src='~/js/error-banner.js' asp-append-version='true'></script>",
+			"\t\t<script src='~/js/strict.js' asp-append-version='true'></script>",
+			"\t\t<script src='~/js/ids.js' asp-append-version='true'></script>",
+			'\t}',
+			'\telse',
+			'\t{',
+			"\t\t<script src='~/js/strict-ids.js' asp-append-version='true'></script>",
+			'\t}',
+			'</head>',
+			'<body>',
+			'\t@RenderBody()',
+			'\t@await RenderSectionAsync("Scripts", required: false)',
+			'</body>',
+			'</html>',
+			''
+		].join(eol);
+		return { content, changed: true };
+	}
+
 	if (/custom-hotreload\.js/i.test(existingContent)) {
 		return { content: existingContent, changed: false };
 	}
@@ -559,15 +651,57 @@ async function findWebCsprojInDir(projectDir) {
 }
 
 /**
+ * Creates minimal Properties/launchSettings.json content using the project directory name
+ * as the *.localhost subdomain and a randomised port.
+ * @param {string} projectDir
+ * @param {number} [port]
+ * @returns {string}
+ */
+function createLaunchSettingsContent(projectDir, port) {
+	const rawName = path.basename(path.resolve(projectDir));
+	const hostName = rawName
+		.toLowerCase()
+		.replace(/[^a-z0-9-]+/g, '-')
+		.replace(/^-+|-+$/g, '') || 'app';
+	const resolvedPort = typeof port === 'number' ? port : crypto.randomInt(5001, 8000);
+	const eol = '\r\n';
+	const obj = {
+		profiles: {
+			https: {
+				commandName: 'Project',
+				applicationUrl: `https://${hostName}.localhost:${resolvedPort}`,
+				environmentVariables: {
+					ASPNETCORE_ENVIRONMENT: 'Development'
+				}
+			}
+		}
+	};
+	return JSON.stringify(obj, null, '\t').replace(/\n/g, eol) + eol;
+}
+
+/**
+ * Returns true if either Views/Shared/_Layout.cshtml or Pages/Shared/_Layout.cshtml exists.
+ * @param {string} projectDir
+ * @returns {boolean}
+ */
+function hasLayoutFile(projectDir) {
+	return (
+		fs.existsSync(path.join(projectDir, 'Views', 'Shared', '_Layout.cshtml')) ||
+		fs.existsSync(path.join(projectDir, 'Pages', 'Shared', '_Layout.cshtml'))
+	);
+}
+
+/**
  * Copies missing validation, helper, and client asset files into projectDir and patches/creates Program.cs.
  * Also wires Serilog NuGet packages into the .csproj, creates/updates appsettings.json with required keys,
- * and wires dev/prod scripts into Views/Shared/_Layout.cshtml if present.
+ * and wires dev/prod scripts into _Layout.cshtml (or creates a minimal one if options.createLayoutIn is set).
  * @param {string} projectDir
  * @param {string} templatesDir
  * @param {string} [csprojPath]
- * @returns {Promise<{ addedValidationFiles: string[], addedHelperFiles: string[], addedAssetFiles: string[], addedPackages: string[], programCsStatus: 'created' | 'updated' | 'unchanged', layoutUpdated: boolean, appSettingsStatus: 'created' | 'updated' | 'unchanged' }>}
+ * @param {{ createLayoutIn?: 'Views' | 'Pages' | null }} [options]
+ * @returns {Promise<{ addedValidationFiles: string[], addedHelperFiles: string[], addedAssetFiles: string[], addedPackages: string[], programCsStatus: 'created' | 'updated' | 'unchanged', layoutUpdated: boolean, layoutStatus: 'created' | 'updated' | 'unchanged', appSettingsStatus: 'created' | 'updated' | 'unchanged' }>}
  */
-async function scaffoldProject(projectDir, templatesDir, csprojPath) {
+async function scaffoldProject(projectDir, templatesDir, csprojPath, options) {
 	const existingCsNames = await collectExistingCsFileNames(projectDir);
 	const missingValidation = await getMissingFiles(projectDir, VALIDATION_FILES, existingCsNames);
 	const missingHelpers = await getMissingFiles(projectDir, HELPER_FILES, existingCsNames);
@@ -595,7 +729,10 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath) {
 	const programCsPath = path.join(projectDir, 'Program.cs');
 	const programCsExists = fs.existsSync(programCsPath);
 	const existingProgramCs = programCsExists ? await fs.promises.readFile(programCsPath, 'utf8') : null;
-	const { content, changed } = patchProgramCsContent(existingProgramCs);
+	const uiKind = options && (options.createLayoutIn === 'Views' || options.createLayoutIn === 'Pages')
+		? options.createLayoutIn
+		: null;
+	const { content, changed } = patchProgramCsContent(existingProgramCs, { uiKind });
 
 	/** @type {'created' | 'updated' | 'unchanged'} */
 	let programCsStatus = 'unchanged';
@@ -604,16 +741,33 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath) {
 		programCsStatus = programCsExists ? 'updated' : 'created';
 	}
 
-	let layoutUpdated = false;
-	const layoutPath = path.join(projectDir, 'Views', 'Shared', '_Layout.cshtml');
-	if (fs.existsSync(layoutPath)) {
-		const existingLayout = await fs.promises.readFile(layoutPath, 'utf8');
-		const patchedLayout = patchLayoutCshtmlContent(existingLayout);
-		if (patchedLayout.changed) {
-			await fs.promises.writeFile(layoutPath, patchedLayout.content, 'utf8');
-			layoutUpdated = true;
+	/** @type {'created' | 'updated' | 'unchanged'} */
+	let layoutStatus = 'unchanged';
+	const layoutPaths = [
+		path.join(projectDir, 'Views', 'Shared', '_Layout.cshtml'),
+		path.join(projectDir, 'Pages', 'Shared', '_Layout.cshtml')
+	];
+	let anyLayoutExists = false;
+	for (const layoutPath of layoutPaths) {
+		if (fs.existsSync(layoutPath)) {
+			anyLayoutExists = true;
+			const existingLayout = await fs.promises.readFile(layoutPath, 'utf8');
+			const patchedLayout = patchLayoutCshtmlContent(existingLayout);
+			if (patchedLayout.changed) {
+				await fs.promises.writeFile(layoutPath, patchedLayout.content, 'utf8');
+				layoutStatus = 'updated';
+			}
 		}
 	}
+
+	if (!anyLayoutExists && options && (options.createLayoutIn === 'Views' || options.createLayoutIn === 'Pages')) {
+		const newLayoutPath = path.join(projectDir, options.createLayoutIn, 'Shared', '_Layout.cshtml');
+		await fs.promises.mkdir(path.dirname(newLayoutPath), { recursive: true });
+		await fs.promises.writeFile(newLayoutPath, patchLayoutCshtmlContent(null).content, 'utf8');
+		layoutStatus = 'created';
+	}
+
+	const layoutUpdated = layoutStatus !== 'unchanged';
 
 	const appSettingsPath = path.join(projectDir, 'appsettings.json');
 	const appSettingsExists = fs.existsSync(appSettingsPath);
@@ -627,6 +781,15 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath) {
 		appSettingsStatus = appSettingsExists ? 'updated' : 'created';
 	}
 
+	const launchSettingsPath = path.join(projectDir, 'Properties', 'launchSettings.json');
+	/** @type {'created' | 'unchanged'} */
+	let launchSettingsStatus = 'unchanged';
+	if (!fs.existsSync(launchSettingsPath)) {
+		await fs.promises.mkdir(path.dirname(launchSettingsPath), { recursive: true });
+		await fs.promises.writeFile(launchSettingsPath, createLaunchSettingsContent(projectDir), 'utf8');
+		launchSettingsStatus = 'created';
+	}
+
 	return {
 		addedValidationFiles: missingValidation,
 		addedHelperFiles: missingHelpers,
@@ -634,7 +797,9 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath) {
 		addedPackages,
 		programCsStatus,
 		layoutUpdated,
-		appSettingsStatus
+		layoutStatus,
+		appSettingsStatus,
+		launchSettingsStatus
 	};
 }
 
@@ -644,11 +809,13 @@ module.exports = {
 	ASSET_FILES,
 	SERILOG_PACKAGES,
 	isWebSdkCsproj,
+	hasLayoutFile,
 	getMissingValidationFiles,
 	getMissingFiles,
 	patchProgramCsContent,
 	patchLayoutCshtmlContent,
 	patchCsprojContent,
 	patchAppSettingsContent,
+	createLaunchSettingsContent,
 	scaffoldProject
 };

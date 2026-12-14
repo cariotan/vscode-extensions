@@ -25,6 +25,11 @@ public sealed class ConfigurationValidationHostedService(
 		@"\.GetValue\s*(?:<[^>]+>\s*)?\(\s*""([^""]+)""",
 		RegexOptions.Compiled);
 
+	// Matches any GetConnectionString call, e.g., .GetConnectionString("Name").
+	private static readonly Regex ConfigurationGetConnectionStringRegex = new(
+		@"\.GetConnectionString\s*\(\s*""([^""]+)""\s*\)",
+		RegexOptions.Compiled);
+
 	private readonly object _hotReloadLock = new();
 	private CancellationTokenSource? _hotReloadCts;
 	private bool _isStopped;
@@ -186,6 +191,7 @@ public sealed class ConfigurationValidationHostedService(
 			AddMatchedKeys(ConfigurationGetSectionHelperRegex, content, configurationKeys);
 			AddMatchedKeys(ConfigurationGetSectionRegex, content, configurationKeys);
 			AddMatchedKeys(ConfigurationGetValueMethodRegex, content, configurationKeys);
+			AddMatchedKeys(ConfigurationGetConnectionStringRegex, content, configurationKeys, "ConnectionStrings:");
 		}
 
 		logger.LogInformation("Found {Count} unique configuration keys.", configurationKeys.Count);
@@ -194,7 +200,7 @@ public sealed class ConfigurationValidationHostedService(
 
 		// Collect all keys that are missing from the target file.
 		var missingKeys = configurationKeys
-			.Where(key => !targetContent.Contains($"\"{key}\"", StringComparison.Ordinal))
+			.Where(key => !IsKeyPresentInTarget(targetContent, key))
 			.OrderBy(key => key, StringComparer.Ordinal)
 			.ToList();
 
@@ -215,11 +221,32 @@ public sealed class ConfigurationValidationHostedService(
 			targetFullPath);
 	}
 
-	private static void AddMatchedKeys(Regex regex, string content, HashSet<string> configurationKeys)
+	private static bool IsKeyPresentInTarget(string targetContent, string key)
+	{
+		if(targetContent.Contains($"\"{key}\"", StringComparison.Ordinal))
+		{
+			return true;
+		}
+
+		const string connectionStringsPrefix = "ConnectionStrings:";
+		if(key.StartsWith(connectionStringsPrefix, StringComparison.Ordinal))
+		{
+			var name = key[connectionStringsPrefix.Length..];
+			if(targetContent.Contains($"GetConnectionString(\"{name}\")", StringComparison.Ordinal) ||
+				targetContent.Contains($"RequireConnectionString(\"{name}\")", StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static void AddMatchedKeys(Regex regex, string content, HashSet<string> configurationKeys, string keyPrefix = "")
 	{
 		foreach(Match match in regex.Matches(content))
 		{
-			configurationKeys.Add(match.Groups[1].Value);
+			configurationKeys.Add(keyPrefix + match.Groups[1].Value);
 		}
 	}
 

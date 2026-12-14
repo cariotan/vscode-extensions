@@ -9,11 +9,13 @@ const {
 	ASSET_FILES,
 	SERILOG_PACKAGES,
 	isWebSdkCsproj,
+	hasLayoutFile,
 	getMissingValidationFiles,
 	patchProgramCsContent,
 	patchLayoutCshtmlContent,
 	patchCsprojContent,
 	patchAppSettingsContent,
+	createLaunchSettingsContent,
 	scaffoldProject
 } = require('../scaffolder');
 
@@ -81,6 +83,39 @@ test('patchProgramCsContent handles existing Program.cs without builder.Build()'
 	assert.match(result.content, /var app = builder\.Build\(\);\napp\.UseCustomHotReload\(\);/);
 });
 
+test('patchProgramCsContent adds AddRazorPages or AddControllersWithViews right underneath var builder', () => {
+	const createdPages = patchProgramCsContent(null, { uiKind: 'Pages' });
+	assert.match(
+		createdPages.content,
+		/var builder = WebApplication\.CreateBuilder\(args\);\r?\nbuilder\.Services\.AddRazorPages\(\);/
+	);
+
+	const createdViews = patchProgramCsContent(null, { uiKind: 'Views' });
+	assert.match(
+		createdViews.content,
+		/var builder = WebApplication\.CreateBuilder\(args\);\r?\nbuilder\.Services\.AddControllersWithViews\(\);/
+	);
+
+	const existing = [
+		'var builder = WebApplication.CreateBuilder(args);',
+		'',
+		'var app = builder.Build();',
+		'app.Run();',
+		''
+	].join('\n');
+
+	const patched = patchProgramCsContent(existing, { uiKind: 'Pages' });
+	assert.equal(patched.changed, true);
+	assert.ok(
+		patched.content.includes('var builder = WebApplication.CreateBuilder(args);\nbuilder.Services.AddRazorPages();'),
+		'AddRazorPages() must appear directly underneath var builder = WebApplication.CreateBuilder(args);'
+	);
+
+	const second = patchProgramCsContent(patched.content, { uiKind: 'Pages' });
+	assert.equal(second.changed, false);
+	assert.equal(second.content, patched.content);
+});
+
 test('patchLayoutCshtmlContent injects dev/prod scripts + @inject before </head> and is idempotent', () => {
 	const input = [
 		'<!DOCTYPE html>',
@@ -106,6 +141,20 @@ test('patchLayoutCshtmlContent injects dev/prod scripts + @inject before </head>
 	const second = patchLayoutCshtmlContent(first.content);
 	assert.equal(second.changed, false);
 	assert.equal(second.content, first.content);
+});
+
+test('patchLayoutCshtmlContent creates minimal _Layout.cshtml when missing and is idempotent', () => {
+	const created = patchLayoutCshtmlContent(null);
+	assert.equal(created.changed, true);
+	assert.match(created.content, /^@inject IWebHostEnvironment Environment/);
+	assert.match(created.content, /<!DOCTYPE html>/);
+	assert.match(created.content, /@RenderBody\(\)/);
+	assert.match(created.content, /<script src='~\/js\/custom-hotreload\.js' asp-append-version='true'><\/script>/);
+	assert.match(created.content, /<script src='~\/js\/strict-ids\.js' asp-append-version='true'><\/script>/);
+
+	const second = patchLayoutCshtmlContent(created.content);
+	assert.equal(second.changed, false);
+	assert.equal(second.content, created.content);
 });
 
 test('patchCsprojContent adds missing Serilog PackageReferences and is idempotent', () => {
@@ -155,6 +204,20 @@ test('patchAppSettingsContent creates appsettings.json when missing and adds mis
 	assert.equal(second.changed, false);
 });
 
+test('createLaunchSettingsContent uses directory name and randomised port', () => {
+	const content = createLaunchSettingsContent('C:\\Dev\\MySampleApp');
+	const parsed = JSON.parse(content);
+	assert.deepEqual(Object.keys(parsed), ['profiles']);
+	assert.deepEqual(Object.keys(parsed.profiles), ['https']);
+	assert.equal(parsed.profiles.https.commandName, 'Project');
+	assert.match(parsed.profiles.https.applicationUrl, /^https:\/\/mysampleapp\.localhost:(\d+)$/);
+	const port = Number(parsed.profiles.https.applicationUrl.split(':').pop());
+	assert.ok(port >= 5001 && port <= 7999, `Expected port in 5001..7999, got ${port}`);
+	assert.deepEqual(parsed.profiles.https.environmentVariables, {
+		ASPNETCORE_ENVIRONMENT: 'Development'
+	});
+});
+
 test('scaffoldProject creates missing files and is idempotent', async () => {
 	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'aspnetcore-val-test-'));
 	try {
@@ -167,6 +230,7 @@ test('scaffoldProject creates missing files and is idempotent', async () => {
 		assert.equal(first.addedAssetFiles.length, ASSET_FILES.length);
 		assert.equal(first.programCsStatus, 'created');
 		assert.equal(first.appSettingsStatus, 'created');
+		assert.equal(first.launchSettingsStatus, 'created');
 		assert.equal(first.layoutUpdated, false);
 
 		for (const rel of [...VALIDATION_FILES, ...HELPER_FILES, ...ASSET_FILES]) {
@@ -174,6 +238,7 @@ test('scaffoldProject creates missing files and is idempotent', async () => {
 		}
 		assert.equal(fs.existsSync(path.join(tmpDir, 'Program.cs')), true);
 		assert.equal(fs.existsSync(path.join(tmpDir, 'appsettings.json')), true);
+		assert.equal(fs.existsSync(path.join(tmpDir, 'Properties', 'launchSettings.json')), true);
 
 		const missingAfter = await getMissingValidationFiles(tmpDir);
 		assert.equal(missingAfter.length, 0);
@@ -184,9 +249,42 @@ test('scaffoldProject creates missing files and is idempotent', async () => {
 		assert.equal(second.addedAssetFiles.length, 0);
 		assert.equal(second.programCsStatus, 'unchanged');
 		assert.equal(second.appSettingsStatus, 'unchanged');
+		assert.equal(second.launchSettingsStatus, 'unchanged');
 		assert.equal(second.layoutUpdated, false);
 	} finally {
 		await fs.promises.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('scaffoldProject creates minimal _Layout.cshtml under Views or Pages when requested', async () => {
+	for (const folder of ['Views', 'Pages']) {
+		const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `aspnetcore-val-layout-${folder}-`));
+		try {
+			assert.equal(hasLayoutFile(tmpDir), false);
+			const result = await scaffoldProject(tmpDir, TEMPLATES_DIR, undefined, { createLayoutIn: folder });
+			assert.equal(result.layoutStatus, 'created');
+			assert.equal(result.layoutUpdated, true);
+			assert.equal(hasLayoutFile(tmpDir), true);
+
+			const expectedPath = path.join(tmpDir, folder, 'Shared', '_Layout.cshtml');
+			assert.equal(fs.existsSync(expectedPath), true);
+			const content = await fs.promises.readFile(expectedPath, 'utf8');
+			assert.match(content, /@RenderBody\(\)/);
+			assert.match(content, /custom-hotreload\.js/);
+
+			const programContent = await fs.promises.readFile(path.join(tmpDir, 'Program.cs'), 'utf8');
+			const expectedCall = folder === 'Pages' ? 'builder.Services.AddRazorPages();' : 'builder.Services.AddControllersWithViews();';
+			assert.ok(
+				programContent.includes(`var builder = WebApplication.CreateBuilder(args);\r\n${expectedCall}`),
+				`Expected ${expectedCall} directly underneath var builder`
+			);
+
+			const second = await scaffoldProject(tmpDir, TEMPLATES_DIR, undefined, { createLayoutIn: folder });
+			assert.equal(second.layoutStatus, 'unchanged');
+			assert.equal(second.layoutUpdated, false);
+		} finally {
+			await fs.promises.rm(tmpDir, { recursive: true, force: true });
+		}
 	}
 });
 
