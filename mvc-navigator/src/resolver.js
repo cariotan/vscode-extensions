@@ -4,6 +4,7 @@ const path = require('path');
 const {
 	findEnclosingControllerAt,
 	parseViewFileInfo,
+	parsePageFileInfo,
 	normalizePathKey
 } = require('./controllerIndex');
 
@@ -21,7 +22,7 @@ const {
  *   col: number,
  *   label: string,
  *   detail: string,
- *   kind: 'action' | 'controller' | 'view'
+ *   kind: 'action' | 'controller' | 'view' | 'page' | 'page-handler' | 'page-model'
  * }>}
  */
 function resolveTargets(ctx, currentFilePath, currentFileText, cursorOffset, index) {
@@ -31,6 +32,10 @@ function resolveTargets(ctx, currentFilePath, currentFileText, cursorOffset, ind
 
 	if (ctx.kind === 'view') {
 		return resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset, index);
+	}
+
+	if (ctx.kind === 'page') {
+		return resolvePageTargets(ctx, currentFilePath, currentFileText, cursorOffset, index);
 	}
 
 	return resolveActionTargets(ctx, currentFilePath, currentFileText, cursorOffset, index);
@@ -188,6 +193,187 @@ function toViewTarget(viewInfo) {
 		label: `${areaPrefix}${viewInfo.controllerFolder}/${viewInfo.viewName}.cshtml`,
 		detail: 'Razor View',
 		kind: 'view'
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Razor Pages Resolution: asp-page / asp-page-handler / RedirectToPage / Url.Page
+// ---------------------------------------------------------------------------
+
+function resolvePageTargets(ctx, currentFilePath, _currentFileText, _cursorOffset, index) {
+	const allPages = index.getAllPages();
+	if (allPages.length === 0) {
+		return [];
+	}
+
+	const normalizedCurrent = (currentFilePath || '').replace(/\\/g, '/');
+	const currentPageFilePath = normalizedCurrent.toLowerCase().endsWith('.cshtml.cs')
+		? currentFilePath.slice(0, -3)
+		: currentFilePath;
+	const currentPageInfo = parsePageFileInfo(currentPageFilePath);
+	const implicitArea = currentPageInfo ? currentPageInfo.area : inferAreaFromPath(currentFilePath);
+	const currentPageRoute = currentPageInfo ? currentPageInfo.pageRoute : null;
+	const currentPageDir = currentPageRoute ? path.posix.dirname(currentPageRoute) : null;
+
+	const rawPageName = (ctx.pageName || '').trim().replace(/\\/g, '/');
+	const candidateRoutes = [];
+
+	if (!rawPageName) {
+		// Handler-only reference (e.g. asp-page-handler="Delete" or RedirectToPage(null, "Delete"))
+		if (!currentPageRoute) {
+			return [];
+		}
+		candidateRoutes.push(currentPageRoute);
+	} else if (rawPageName.startsWith('/')) {
+		candidateRoutes.push(normalizePageRoute(rawPageName));
+	} else {
+		const sameOrUnspecifiedArea =
+			ctx.area.kind !== 'explicit' ||
+			(ctx.area.value || '').toLowerCase() === (implicitArea || '').toLowerCase();
+
+		if (currentPageDir && sameOrUnspecifiedArea) {
+			const relRoute = normalizePageRoute(path.posix.join(currentPageDir, rawPageName));
+			candidateRoutes.push(relRoute);
+		}
+
+		const rootRoute = normalizePageRoute(`/${rawPageName.replace(/^(?:\.\/)+/, '')}`);
+		if (!candidateRoutes.includes(rootRoute)) {
+			candidateRoutes.push(rootRoute);
+		}
+	}
+
+	let matchedPages = [];
+	for (const candidate of candidateRoutes) {
+		const candLower = candidate.toLowerCase();
+		const routeMatches = allPages.filter((p) => matchesPageRoute(p.pageRoute.toLowerCase(), candLower));
+		if (routeMatches.length === 0) {
+			continue;
+		}
+
+		const filtered = filterPagesByArea(routeMatches, ctx.area, implicitArea);
+		if (filtered.length > 0) {
+			matchedPages = filtered;
+			break;
+		}
+	}
+
+	if (matchedPages.length === 0) {
+		return [];
+	}
+
+	const targetHandlerLower = (ctx.handlerName || '').trim().toLowerCase();
+	const results = [];
+
+	for (const pageInfo of matchedPages) {
+		if (!targetHandlerLower) {
+			results.push(toPageTarget(pageInfo));
+			continue;
+		}
+
+		const pageModels = index.getPageModelsForPage(pageInfo.filePath);
+		const matchedHandlers = [];
+		for (const pm of pageModels) {
+			for (const h of pm.handlers) {
+				if (h.handlerName.toLowerCase() === targetHandlerLower) {
+					matchedHandlers.push({ pm, h });
+				}
+			}
+		}
+
+		if (matchedHandlers.length > 0) {
+			const ranked = filterPageHandlersByHttpVerbHint(matchedHandlers, ctx.httpMethodHint);
+			for (const { pm, h } of ranked) {
+				results.push(toPageHandlerTarget(pageInfo, pm, h));
+			}
+		} else if (pageModels.length > 0) {
+			results.push(toPageModelTarget(pageInfo, pageModels[0]));
+		} else {
+			results.push(toPageTarget(pageInfo));
+		}
+	}
+
+	results.sort((a, b) => a.label.localeCompare(b.label) || a.line - b.line);
+	return results;
+}
+
+function normalizePageRoute(raw) {
+	let cleaned = raw.replace(/\.cshtml$/i, '');
+	cleaned = path.posix.normalize(cleaned);
+	if (!cleaned.startsWith('/')) {
+		cleaned = `/${cleaned}`;
+	}
+	if (cleaned.length > 1 && cleaned.endsWith('/')) {
+		cleaned = cleaned.slice(0, -1);
+	}
+	return cleaned;
+}
+
+function matchesPageRoute(pageRouteLower, candidateRouteLower) {
+	if (pageRouteLower === candidateRouteLower) {
+		return true;
+	}
+	if (candidateRouteLower === '/') {
+		return pageRouteLower === '/index';
+	}
+	return pageRouteLower === `${candidateRouteLower}/index`;
+}
+
+function filterPagesByArea(pages, areaSpec, implicitArea) {
+	if (areaSpec.kind === 'explicit') {
+		const explicitLower = (areaSpec.value || '').toLowerCase();
+		return pages.filter((p) => p.area.toLowerCase() === explicitLower);
+	}
+	if (areaSpec.kind === 'unspecified') {
+		const implicitLower = (implicitArea || '').toLowerCase();
+		const inSameArea = pages.filter((p) => p.area.toLowerCase() === implicitLower);
+		if (inSameArea.length > 0) {
+			return inSameArea;
+		}
+	}
+	return pages;
+}
+
+function filterPageHandlersByHttpVerbHint(entries, httpMethodHint) {
+	if (!httpMethodHint || entries.length <= 1) {
+		return entries;
+	}
+	const exact = entries.filter(({ h }) => h.httpMethod === httpMethodHint);
+	return exact.length > 0 ? exact : entries;
+}
+
+function toPageTarget(pageInfo) {
+	const areaPrefix = pageInfo.area ? `[${pageInfo.area}] ` : '';
+	return {
+		filePath: pageInfo.filePath,
+		line: 0,
+		col: 0,
+		label: `${areaPrefix}${pageInfo.pageRoute}`,
+		detail: 'Razor Page',
+		kind: 'page'
+	};
+}
+
+function toPageHandlerTarget(pageInfo, pm, h) {
+	const areaPrefix = pageInfo.area ? `[${pageInfo.area}] ` : '';
+	return {
+		filePath: pm.filePath,
+		line: h.line,
+		col: h.col,
+		label: `${areaPrefix}${pm.className}.${h.methodName}`,
+		detail: `[${h.httpMethod}] Handler`,
+		kind: 'page-handler'
+	};
+}
+
+function toPageModelTarget(pageInfo, pm) {
+	const areaPrefix = pageInfo.area ? `[${pageInfo.area}] ` : '';
+	return {
+		filePath: pm.filePath,
+		line: pm.classLine,
+		col: pm.classCol,
+		label: `${areaPrefix}${pm.className}`,
+		detail: 'PageModel',
+		kind: 'page-model'
 	};
 }
 

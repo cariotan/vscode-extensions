@@ -10,9 +10,11 @@ const path = require('path');
 /**
  * Parsed cursor navigation context.
  * @typedef {{
- *   kind: 'action' | 'view',
+ *   kind: 'action' | 'view' | 'page',
  *   actionName: string | null,
  *   viewName: string | null,
+ *   pageName?: string | null,
+ *   handlerName?: string | null,
  *   controllerName: string | null,
  *   fallbackToController?: boolean,
  *   area: AreaSpec,
@@ -104,7 +106,12 @@ function parseRazorTagHelperContext(text, offset) {
 	}
 
 	const activeName = activeAttr.name.toLowerCase();
-	if (activeName !== 'asp-action' && activeName !== 'asp-controller') {
+	if (
+		activeName !== 'asp-action' &&
+		activeName !== 'asp-controller' &&
+		activeName !== 'asp-page' &&
+		activeName !== 'asp-page-handler'
+	) {
 		return null;
 	}
 
@@ -113,13 +120,49 @@ function parseRazorTagHelperContext(text, offset) {
 		return null;
 	}
 
-	const actionAttr = attrByName.get('asp-action');
-	const controllerAttr = attrByName.get('asp-controller');
 	const areaAttr = attrByName.get('asp-area') || attrByName.get('asp-route-area');
 	const methodAttr = attrByName.get('method');
 
 	const area = parseRazorAreaAttribute(areaAttr);
 	const httpMethodHint = inferRazorHttpMethod(tagName, methodAttr);
+
+	if (activeName === 'asp-page' || activeName === 'asp-page-handler') {
+		const pageAttr = attrByName.get('asp-page');
+		const originRange = { start: activeAttr.valueStart, end: activeAttr.valueEnd };
+
+		if (activeName === 'asp-page') {
+			return {
+				kind: 'page',
+				actionName: null,
+				viewName: null,
+				pageName: activeValue,
+				handlerName: null,
+				controllerName: null,
+				area,
+				httpMethodHint,
+				originRange,
+				source: 'tag-helper'
+			};
+		}
+
+		// activeName === 'asp-page-handler'
+		const pageVal = pageAttr ? pageAttr.value.trim() : '';
+		return {
+			kind: 'page',
+			actionName: null,
+			viewName: null,
+			pageName: pageVal && !pageVal.startsWith('@') ? pageVal : null,
+			handlerName: activeValue,
+			controllerName: null,
+			area,
+			httpMethodHint,
+			originRange,
+			source: 'tag-helper'
+		};
+	}
+
+	const actionAttr = attrByName.get('asp-action');
+	const controllerAttr = attrByName.get('asp-controller');
 
 	if (activeName === 'asp-action') {
 		const controllerVal = controllerAttr ? controllerAttr.value.trim() : '';
@@ -241,8 +284,8 @@ function inferRazorHttpMethod(tagName, methodAttr) {
 			return m;
 		}
 	}
-	if (tagName === 'form') {
-		// ASP.NET Core FormTagHelper defaults to POST when asp-action/asp-controller is used
+	if (tagName === 'form' || tagName === 'button' || tagName === 'input') {
+		// ASP.NET Core FormTagHelper / FormActionTagHelper defaults to POST
 		return 'POST';
 	}
 	if (tagName === 'a') {
@@ -771,6 +814,13 @@ const REDIRECT_ACTION_METHODS = new Set([
 	'RedirectToActionPermanentPreserveMethod'
 ]);
 
+const REDIRECT_PAGE_METHODS = new Set([
+	'RedirectToPage',
+	'RedirectToPagePermanent',
+	'RedirectToPagePreserveMethod',
+	'RedirectToPagePermanentPreserveMethod'
+]);
+
 const CREATED_ACCEPTED_ACTION_METHODS = new Set([
 	'CreatedAtAction',
 	'AcceptedAtAction'
@@ -778,7 +828,8 @@ const CREATED_ACCEPTED_ACTION_METHODS = new Set([
 
 const VIEW_METHODS = new Set([
 	'View',
-	'PartialView'
+	'PartialView',
+	'Partial'
 ]);
 
 const HTML_PARTIAL_METHODS = new Set([
@@ -920,7 +971,120 @@ function interpretCSharpMvcCall(call, args, activeArgIndex, strLit) {
 		});
 	}
 
+	// 8. RedirectToPage*("PageName", "Handler", new { area = ... })
+	if (REDIRECT_PAGE_METHODS.has(methodName)) {
+		return buildPageCallContext(args, activeArgIndex, strLit, {
+			pagePos: 0,
+			handlerPos: 1,
+			routeValuesPositions: [1, 2],
+			pageParamNames: ['pagename'],
+			handlerParamNames: ['pagehandler'],
+			httpMethodHint: 'GET',
+			originRange
+		});
+	}
+
+	// 9. Url.Page / Url.PageLink
+	if ((methodName === 'Page' || methodName === 'PageLink') && receiver && /url/i.test(receiver)) {
+		return buildPageCallContext(args, activeArgIndex, strLit, {
+			pagePos: 0,
+			handlerPos: 1,
+			routeValuesPositions: [2],
+			pageParamNames: ['pagename', 'page'],
+			handlerParamNames: ['pagehandler', 'handler'],
+			httpMethodHint: 'GET',
+			originRange
+		});
+	}
+
+	// 10. LinkGenerator.GetPathByPage / GetUriByPage
+	if (methodName === 'GetPathByPage' || methodName === 'GetUriByPage') {
+		const firstIsString = args[0] && !args[0].name && extractSimpleCSharpString(args[0].valueText) !== null;
+		const offsetIdx = firstIsString ? 0 : 1;
+		return buildPageCallContext(args, activeArgIndex, strLit, {
+			pagePos: offsetIdx,
+			handlerPos: offsetIdx + 1,
+			routeValuesPositions: [offsetIdx + 2],
+			pageParamNames: ['page', 'pagename'],
+			handlerParamNames: ['handler', 'pagehandler'],
+			httpMethodHint: 'GET',
+			originRange
+		});
+	}
+
 	return null;
+}
+
+/**
+ * Builds a CursorContext for C# Razor Pages calls with page/handler/routeValues arguments.
+ */
+function buildPageCallContext(args, activeArgIndex, strLit, spec) {
+	const activeArg = args[activeArgIndex];
+	const activeName = activeArg.name ? activeArg.name.toLowerCase() : null;
+
+	const isPageArg =
+		(activeName && spec.pageParamNames.includes(activeName)) ||
+		(!activeName && activeArgIndex === spec.pagePos);
+
+	const isHandlerArg =
+		(activeName && spec.handlerParamNames.includes(activeName)) ||
+		(!activeName && activeArgIndex === spec.handlerPos);
+
+	if (!isPageArg && !isHandlerArg) {
+		return null;
+	}
+
+	const getStringArg = (paramNames, pos) => {
+		const named = args.find((a) => a.name && paramNames.includes(a.name.toLowerCase()));
+		if (named) {
+			return extractSimpleCSharpString(named.valueText);
+		}
+		const positional = args[pos];
+		if (positional && !positional.name) {
+			return extractSimpleCSharpString(positional.valueText);
+		}
+		return null;
+	};
+
+	const area = extractAreaFromCSharpArgs(args, spec.routeValuesPositions);
+
+	if (isPageArg) {
+		const pageVal = strLit.value.trim();
+		if (!pageVal) {
+			return null;
+		}
+		return {
+			kind: 'page',
+			actionName: null,
+			viewName: null,
+			pageName: pageVal,
+			handlerName: null,
+			controllerName: null,
+			area,
+			httpMethodHint: spec.httpMethodHint,
+			originRange: spec.originRange,
+			source: 'csharp-call'
+		};
+	}
+
+	// Cursor is on handler argument
+	const handlerVal = strLit.value.trim();
+	if (!handlerVal) {
+		return null;
+	}
+	const pageVal = getStringArg(spec.pageParamNames, spec.pagePos);
+	return {
+		kind: 'page',
+		actionName: null,
+		viewName: null,
+		pageName: pageVal && pageVal.trim() ? pageVal.trim() : null,
+		handlerName: handlerVal,
+		controllerName: null,
+		area,
+		httpMethodHint: spec.httpMethodHint,
+		originRange: spec.originRange,
+		source: 'csharp-call'
+	};
 }
 
 /**

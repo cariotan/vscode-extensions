@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseCursorContext } = require('../src/contextParser');
-const { MvcIndex, parseControllersFromCSharp } = require('../src/controllerIndex');
+const { MvcIndex, parseControllersFromCSharp, parsePageModelsFromCSharp, parsePageFileInfo } = require('../src/controllerIndex');
 const { resolveTargets } = require('../src/resolver');
 
 function offsetInside(text, needle) {
@@ -210,8 +210,152 @@ test('resolves <partial name="..." /> across co-located, area shared, root share
 	assert.match(targets6[0].filePath, /Views[\\/]Shared[\\/]_AltchaWidget\.cshtml$/i);
 });
 
-test('end-to-end against real AspNetCore.Grace workspace files', () => {
+test('parses Razor Pages metadata and PageModel handlers', () => {
+	assert.deepEqual(parsePageFileInfo('c:/repo/Pages/Index.cshtml')?.pageRoute, '/Index');
+	assert.deepEqual(parsePageFileInfo('c:/repo/Areas/Identity/Pages/Account/Login.cshtml')?.area, 'Identity');
+	assert.deepEqual(parsePageFileInfo('c:/repo/Areas/Identity/Pages/Account/Login.cshtml')?.pageRoute, '/Account/Login');
+	assert.equal(parsePageFileInfo('c:/repo/Pages/Shared/_Layout.cshtml'), null);
+	assert.equal(parsePageFileInfo('c:/repo/Views/Home/Index.cshtml'), null);
+
+	const pmCode = `
+namespace MyApp.Pages.Orders;
+
+public class EditModel(IOrderService orders) : PageModel
+{
+	public void OnGet(int id) {}
+
+	public async Task<IActionResult> OnPostAsync() => RedirectToPage("./Index");
+
+	public async Task<IActionResult> OnGetExportAsync() => Page();
+
+	public async Task<IActionResult> OnPostExportAsync() => Page();
+
+	public IActionResult OnPostDelete(int id) => RedirectToPage("./Index");
+
+	[NonHandler]
+	public void OnPostIgnored() {}
+
+	public void OnPostageHelper() {}
+}
+`;
+	const models = parsePageModelsFromCSharp(pmCode, 'c:/repo/Pages/Orders/Edit.cshtml.cs');
+	assert.equal(models.length, 1);
+	assert.equal(models[0].className, 'EditModel');
+	assert.equal(models[0].associatedPagePath, 'c:/repo/Pages/Orders/Edit.cshtml');
+	assert.deepEqual(
+		models[0].handlers.map((h) => `${h.httpMethod}:${h.handlerName}:${h.methodName}`),
+		[
+			'GET::OnGet',
+			'POST::OnPostAsync',
+			'GET:Export:OnGetExportAsync',
+			'POST:Export:OnPostExportAsync',
+			'POST:Delete:OnPostDelete'
+		]
+	);
+});
+
+test('resolves Razor Pages asp-page, asp-page-handler, relative paths, areas, and Pages/Shared partials', () => {
+	const index = new MvcIndex();
+	index.indexViewFile('c:/repo/Pages/Index.cshtml');
+	index.indexViewFile('c:/repo/Pages/Privacy.cshtml');
+	index.indexViewFile('c:/repo/Pages/Orders/Index.cshtml');
+	index.indexViewFile('c:/repo/Pages/Orders/Edit.cshtml');
+	index.indexViewFile('c:/repo/Pages/Shared/_StatusMessage.cshtml');
+	index.indexViewFile('c:/repo/Areas/Identity/Pages/Account/Login.cshtml');
+	index.indexViewFile('c:/repo/Areas/Identity/Pages/Account/Register.cshtml');
+
+	const editModelCode = `
+public class EditModel : PageModel
+{
+	public IActionResult OnGetExport() => Page();
+	public async Task<IActionResult> OnPostExportAsync() => Page();
+	public async Task<IActionResult> OnPostDeleteAsync(int id) => RedirectToPage("./Index");
+}
+`;
+	index.indexCSharpFile('c:/repo/Pages/Orders/Edit.cshtml.cs', editModelCode);
+
+	const ordersEditPath = 'c:/repo/Pages/Orders/Edit.cshtml';
+	const ordersEditCsPath = 'c:/repo/Pages/Orders/Edit.cshtml.cs';
+	const identityLoginPath = 'c:/repo/Areas/Identity/Pages/Account/Login.cshtml';
+
+	// 1. Relative sibling page from Pages/Orders/Edit.cshtml -> ./Index
+	const html1 = `<a asp-page="./Index">Back</a>`;
+	const ctx1 = parseCursorContext(html1, offsetInside(html1, './Index'), ordersEditPath);
+	const targets1 = resolveTargets(ctx1, ordersEditPath, html1, 0, index);
+	assert.equal(targets1.length, 1);
+	assert.match(targets1[0].filePath, /Pages[\\/]Orders[\\/]Index\.cshtml$/i);
+
+	// 2. Relative parent page ../Privacy
+	const html2 = `<a asp-page="../Privacy">Privacy</a>`;
+	const ctx2 = parseCursorContext(html2, offsetInside(html2, '../Privacy'), ordersEditPath);
+	const targets2 = resolveTargets(ctx2, ordersEditPath, html2, 0, index);
+	assert.equal(targets2.length, 1);
+	assert.match(targets2[0].filePath, /Pages[\\/]Privacy\.cshtml$/i);
+
+	// 3. Directory index shorthand: "/" -> /Index, "/Orders" -> /Orders/Index
+	const html3 = `<a asp-page="/">Home</a>`;
+	const ctx3 = parseCursorContext(html3, offsetInside(html3, '/'), ordersEditPath);
+	const targets3 = resolveTargets(ctx3, ordersEditPath, html3, 0, index);
+	assert.equal(targets3.length, 1);
+	assert.match(targets3[0].filePath, /Pages[\\/]Index\.cshtml$/i);
+
+	const html4 = `<a asp-page="/Orders">Orders</a>`;
+	const ctx4 = parseCursorContext(html4, offsetInside(html4, '/Orders'), ordersEditPath);
+	const targets4 = resolveTargets(ctx4, ordersEditPath, html4, 0, index);
+	assert.equal(targets4.length, 1);
+	assert.match(targets4[0].filePath, /Pages[\\/]Orders[\\/]Index\.cshtml$/i);
+
+	// 4. Area page via asp-area="Identity"
+	const html5 = `<a asp-area="Identity" asp-page="/Account/Login">Login</a>`;
+	const ctx5 = parseCursorContext(html5, offsetInside(html5, '/Account/Login'), ordersEditPath);
+	const targets5 = resolveTargets(ctx5, ordersEditPath, html5, 0, index);
+	assert.equal(targets5.length, 1);
+	assert.match(targets5[0].filePath, /Areas[\\/]Identity[\\/]Pages[\\/]Account[\\/]Login\.cshtml$/i);
+
+	// 5. Relative page inside an Area (Identity Login -> Register)
+	const html6 = `<a asp-page="./Register">Register</a>`;
+	const ctx6 = parseCursorContext(html6, offsetInside(html6, './Register'), identityLoginPath);
+	const targets6 = resolveTargets(ctx6, identityLoginPath, html6, 0, index);
+	assert.equal(targets6.length, 1);
+	assert.match(targets6[0].filePath, /Areas[\\/]Identity[\\/]Pages[\\/]Account[\\/]Register\.cshtml$/i);
+
+	// 6. asp-page-handler on current page disambiguates GET vs POST
+	const html7a = `<a asp-page-handler="Export">Export GET</a>`;
+	const ctx7a = parseCursorContext(html7a, offsetInside(html7a, 'Export'), ordersEditPath);
+	const targets7a = resolveTargets(ctx7a, ordersEditPath, html7a, 0, index);
+	assert.equal(targets7a.length, 1);
+	assert.equal(targets7a[0].label, 'EditModel.OnGetExport');
+	assert.equal(targets7a[0].detail, '[GET] Handler');
+
+	const html7b = `<form asp-page-handler="Export"><button>Export POST</button></form>`;
+	const ctx7b = parseCursorContext(html7b, offsetInside(html7b, 'Export'), ordersEditPath);
+	const targets7b = resolveTargets(ctx7b, ordersEditPath, html7b, 0, index);
+	assert.equal(targets7b.length, 1);
+	assert.equal(targets7b[0].label, 'EditModel.OnPostExportAsync');
+	assert.equal(targets7b[0].detail, '[POST] Handler');
+
+	// 7. RedirectToPage("./Index") from Pages/Orders/Edit.cshtml.cs -> Pages/Orders/Index.cshtml
+	const csRedirectIdx = editModelCode.indexOf('./Index');
+	const csCtx = parseCursorContext(editModelCode, csRedirectIdx + 2, ordersEditCsPath);
+	const csTargets = resolveTargets(csCtx, ordersEditCsPath, editModelCode, csRedirectIdx + 2, index);
+	assert.equal(csTargets.length, 1);
+	assert.match(csTargets[0].filePath, /Pages[\\/]Orders[\\/]Index\.cshtml$/i);
+
+	// 8. <partial name="_StatusMessage" /> resolves to Pages/Shared/_StatusMessage.cshtml
+	const html8 = `<partial name="_StatusMessage" />`;
+	const ctx8 = parseCursorContext(html8, offsetInside(html8, '_StatusMessage'), ordersEditPath);
+	const targets8 = resolveTargets(ctx8, ordersEditPath, html8, 0, index);
+	assert.equal(targets8.length, 1);
+	assert.match(targets8[0].filePath, /Pages[\\/]Shared[\\/]_StatusMessage\.cshtml$/i);
+});
+
+test('end-to-end against real AspNetCore.Grace workspace files', (t) => {
 	const repoRoot = path.resolve(__dirname, '..', '..');
+	const v2HomeViewPath = path.join(repoRoot, 'Areas', 'V2', 'Views', 'Home', 'Index.cshtml');
+	if (!fs.existsSync(v2HomeViewPath)) {
+		t.skip('AspNetCore.Grace workspace not located at parent directory');
+		return;
+	}
 	const index = new MvcIndex();
 
 	// Walk real repo files (excluding bin/obj/node_modules/.git/vscode-mvc-navigator)
@@ -233,7 +377,6 @@ test('end-to-end against real AspNetCore.Grace workspace files', () => {
 	walk(repoRoot);
 
 	// 1. Areas/V2/Views/Home/Index.cshtml -> asp-action='GoToArea' -> V2 HomeController.GoToArea
-	const v2HomeViewPath = path.join(repoRoot, 'Areas', 'V2', 'Views', 'Home', 'Index.cshtml');
 	const v2HomeViewText = fs.readFileSync(v2HomeViewPath, 'utf8');
 
 	const goToAreaOffset = offsetInside(v2HomeViewText, 'GoToArea');

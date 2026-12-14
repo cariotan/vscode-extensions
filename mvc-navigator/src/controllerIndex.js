@@ -132,7 +132,12 @@ function parseViewFileInfo(filePath) {
 	const area = areaMatch ? areaMatch[1] : '';
 
 	const viewsFolderMatch = /(?:^|\/)Views\/([^/]+)\//i.exec(normalized);
-	const controllerFolder = viewsFolderMatch ? viewsFolderMatch[1] : path.basename(dirPath);
+	const pagesFolderMatch = /(?:^|\/)Pages\/([^/]+)\//i.exec(normalized);
+	const controllerFolder = viewsFolderMatch
+		? viewsFolderMatch[1]
+		: pagesFolderMatch
+			? pagesFolderMatch[1]
+			: path.basename(dirPath);
 
 	return {
 		filePath,
@@ -142,6 +147,93 @@ function parseViewFileInfo(filePath) {
 		area,
 		controllerFolder
 	};
+}
+
+/**
+ * Builds metadata for a Razor Page `.cshtml` file under `Pages/` or `Areas/<Area>/Pages/`.
+ * Returns null if the file is not a routable Razor Page (e.g. under `Views/` or starts with `_`).
+ * @param {string} filePath
+ */
+function parsePageFileInfo(filePath) {
+	const normalized = filePath.replace(/\\/g, '/');
+	const match = /(?:^|\/)(?:Areas\/([^/]+)\/)?Pages\/(.+)\.cshtml$/i.exec(normalized);
+	if (!match) {
+		return null;
+	}
+
+	const area = match[1] || '';
+	const relPagePath = match[2];
+	const pageName = path.basename(relPagePath);
+	if (pageName.startsWith('_')) {
+		return null;
+	}
+
+	return {
+		filePath,
+		normalizedPath: normalized,
+		pageRoute: `/${relPagePath}`,
+		pageName,
+		dirPath: path.dirname(filePath),
+		area
+	};
+}
+
+/**
+ * Pure parser: extracts Razor Pages `PageModel` definitions and their handler methods from a C# file.
+ * @param {string} text
+ * @param {string} filePath
+ */
+function parsePageModelsFromCSharp(text, filePath) {
+	if (!text) {
+		return [];
+	}
+
+	const lineStarts = computeLineStarts(text);
+	const pageModels = [];
+	const classRegex = /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*(?:\([\s\S]*?\))?\s*(?::\s*([^{;]+))?\{/g;
+
+	let match;
+	while ((match = classRegex.exec(text)) !== null) {
+		const className = match[1];
+		const baseClause = match[2] || '';
+		const classKeywordOffset = match.index;
+		const classNameOffset = text.indexOf(className, classKeywordOffset + 5);
+		const bodyOpenBrace = match.index + match[0].length - 1;
+
+		if (isInsideCommentOrString(text, classKeywordOffset)) {
+			continue;
+		}
+
+		const classAttrsText = extractLeadingAttributes(text, classKeywordOffset);
+		if (!isPageModelClass(className, baseClause, classAttrsText, filePath)) {
+			continue;
+		}
+
+		const bodyCloseBrace = findMatchingBrace(text, bodyOpenBrace);
+		if (bodyCloseBrace === -1) {
+			continue;
+		}
+
+		const classPos = offsetToLineCol(lineStarts, classNameOffset);
+		const handlers = extractPageHandlersFromClassBody(text, bodyOpenBrace + 1, bodyCloseBrace, className, lineStarts);
+		const associatedPagePath = filePath && filePath.toLowerCase().endsWith('.cshtml.cs')
+			? filePath.slice(0, -3)
+			: null;
+
+		pageModels.push({
+			className,
+			filePath,
+			dirPath: path.dirname(filePath),
+			associatedPagePath,
+			classLine: classPos.line,
+			classCol: classPos.col,
+			bodyStart: bodyOpenBrace,
+			bodyEnd: bodyCloseBrace,
+			handlers
+		});
+	}
+
+	return pageModels;
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +251,77 @@ function isControllerClass(className, baseClause, classAttrsText) {
 		return true;
 	}
 	return false;
+}
+
+function isPageModelClass(className, baseClause, classAttrsText, filePath) {
+	if (/\[\s*PageModel(?:Attribute)?\b/.test(classAttrsText)) {
+		return true;
+	}
+	if (/\b[A-Za-z0-9_]*PageModel\b/.test(baseClause)) {
+		return true;
+	}
+	if (filePath && filePath.toLowerCase().endsWith('.cshtml.cs') && className.endsWith('Model') && baseClause.trim().length > 0) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Extracts public Razor Pages handler methods (`OnGet`, `OnPostAsync`, `OnPostDeleteAsync`, etc.)
+ * directly inside a PageModel class body.
+ */
+function extractPageHandlersFromClassBody(text, bodyStart, bodyEnd, className, lineStarts) {
+	const handlers = [];
+	const topLevelSlice = maskNestedAndComments(text, bodyStart, bodyEnd);
+	const methodRegex = /\bpublic\s+(?:(?:async|virtual|override|new|sealed|extern)\s+)*([A-Za-z_][A-Za-z0-9_<>,.\s?[\]]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\(/g;
+
+	let match;
+	while ((match = methodRegex.exec(topLevelSlice)) !== null) {
+		const returnType = match[1].trim();
+		const methodName = match[2];
+
+		if (
+			methodName === className ||
+			/^(?:class|record|struct|enum|interface|delegate|static|readonly|const)$/.test(returnType) ||
+			/\b(?:class|record|struct|enum|interface|delegate)\b/.test(returnType)
+		) {
+			continue;
+		}
+
+		const handlerMatch = /^On(Get|Post|Put|Delete|Patch|Head|Options)(.*)$/.exec(methodName);
+		if (!handlerMatch) {
+			continue;
+		}
+
+		const httpMethod = handlerMatch[1].toUpperCase();
+		let rest = handlerMatch[2] || '';
+		if (rest.length > 0 && !/^[A-Z0-9_]/.test(rest)) {
+			continue;
+		}
+		if (rest.endsWith('Async')) {
+			rest = rest.slice(0, -5);
+		}
+
+		const matchAbsStart = bodyStart + match.index;
+		const openParenAbs = bodyStart + match.index + match[0].length - 1;
+		const methodNameAbs = text.lastIndexOf(methodName, openParenAbs);
+
+		const attrsText = extractLeadingAttributes(text, matchAbsStart);
+		if (/\[\s*NonHandler(?:Attribute)?\b/.test(attrsText)) {
+			continue;
+		}
+
+		const pos = offsetToLineCol(lineStarts, methodNameAbs);
+		handlers.push({
+			methodName,
+			handlerName: rest,
+			httpMethod,
+			line: pos.line,
+			col: pos.col
+		});
+	}
+
+	return handlers;
 }
 
 function extractFileScopedNamespace(text) {
@@ -541,8 +704,12 @@ class MvcIndex {
 	constructor() {
 		/** @type {Map<string, ReturnType<typeof parseControllersFromCSharp>>} */
 		this.controllersByFile = new Map();
+		/** @type {Map<string, ReturnType<typeof parsePageModelsFromCSharp>>} */
+		this.pageModelsByFile = new Map();
 		/** @type {Map<string, ReturnType<typeof parseViewFileInfo>>} */
 		this.viewsByFile = new Map();
+		/** @type {Map<string, NonNullable<ReturnType<typeof parsePageFileInfo>>>} */
+		this.pagesByFile = new Map();
 	}
 
 	/**
@@ -557,6 +724,13 @@ class MvcIndex {
 		} else {
 			this.controllersByFile.delete(key);
 		}
+
+		const pageModels = parsePageModelsFromCSharp(text, filePath);
+		if (pageModels.length > 0) {
+			this.pageModelsByFile.set(key, pageModels);
+		} else {
+			this.pageModelsByFile.delete(key);
+		}
 	}
 
 	/**
@@ -565,6 +739,13 @@ class MvcIndex {
 	indexViewFile(filePath) {
 		const key = normalizePathKey(filePath);
 		this.viewsByFile.set(key, parseViewFileInfo(filePath));
+
+		const pageInfo = parsePageFileInfo(filePath);
+		if (pageInfo) {
+			this.pagesByFile.set(key, pageInfo);
+		} else {
+			this.pagesByFile.delete(key);
+		}
 	}
 
 	/**
@@ -573,12 +754,16 @@ class MvcIndex {
 	removeFile(filePath) {
 		const key = normalizePathKey(filePath);
 		this.controllersByFile.delete(key);
+		this.pageModelsByFile.delete(key);
 		this.viewsByFile.delete(key);
+		this.pagesByFile.delete(key);
 	}
 
 	clear() {
 		this.controllersByFile.clear();
+		this.pageModelsByFile.clear();
 		this.viewsByFile.clear();
+		this.pagesByFile.clear();
 	}
 
 	getAllControllers() {
@@ -591,8 +776,33 @@ class MvcIndex {
 		return all;
 	}
 
+	getAllPageModels() {
+		const all = [];
+		for (const list of this.pageModelsByFile.values()) {
+			for (const pm of list) {
+				all.push(pm);
+			}
+		}
+		return all;
+	}
+
 	getAllViews() {
 		return Array.from(this.viewsByFile.values());
+	}
+
+	getAllPages() {
+		return Array.from(this.pagesByFile.values());
+	}
+
+	/**
+	 * Finds the PageModel(s) associated with a Razor Page `.cshtml` file.
+	 * @param {string} pageFilePath
+	 */
+	getPageModelsForPage(pageFilePath) {
+		const targetKey = normalizePathKey(pageFilePath);
+		return this.getAllPageModels().filter(
+			(pm) => pm.associatedPagePath && normalizePathKey(pm.associatedPagePath) === targetKey
+		);
 	}
 
 	/**
@@ -612,7 +822,9 @@ function normalizePathKey(p) {
 module.exports = {
 	MvcIndex,
 	parseControllersFromCSharp,
+	parsePageModelsFromCSharp,
 	findEnclosingControllerAt,
 	parseViewFileInfo,
+	parsePageFileInfo,
 	normalizePathKey
 };

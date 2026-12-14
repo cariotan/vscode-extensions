@@ -9,16 +9,19 @@ A zero-dependency plain JavaScript VS Code extension that navigates from ASP.NET
 - **Supported Razor Tag Helpers (`.cshtml`)**:
   - `asp-action='...'` → jumps to the action method on the resolved controller.
   - `asp-controller='...'` → jumps to `asp-action` if present on the same tag, otherwise to `Index` (falling back to the controller class).
+  - `asp-page='...'` → jumps to the matching Razor Page `.cshtml` file (supports root-relative, relative, directory index, and area pages).
+  - `asp-page-handler='...'` → jumps to the matching `On<Verb><Handler>[Async]` method on the page's `PageModel` (`.cshtml.cs`), using `<form>`/`<button>`/`<a>`/`method` to disambiguate HTTP verbs.
   - `<partial name='...' />` (and `fallback-name='...'`) → jumps to the matching partial view `.cshtml` file when the cursor is on the partial name or anywhere inside the `<partial ... />` tag (outside other attribute values like `model`/`for`).
-  - Reads sibling `asp-controller`, `asp-area`, `asp-route-area` (including `''` for root), and `method` (`get`/`post`).
+  - Reads sibling `asp-controller`, `asp-page`, `asp-area`, `asp-route-area` (including `''` for root), and `method` (`get`/`post`).
 - **Supported C# Calls (`.cs` and inline Razor `@...` expressions)**:
   - `RedirectToAction`, `RedirectToActionPermanent`, `RedirectToActionPreserveMethod`, `RedirectToActionPermanentPreserveMethod`
+  - `RedirectToPage`, `RedirectToPagePermanent`, `RedirectToPagePreserveMethod`, `RedirectToPagePermanentPreserveMethod`
   - `CreatedAtAction`, `AcceptedAtAction`
-  - `Url.Action`, `Url.ActionLink`
+  - `Url.Action`, `Url.ActionLink`, `Url.Page`, `Url.PageLink`
   - `Html.ActionLink`, `Html.BeginForm`
   - `Html.Partial`, `Html.PartialAsync`, `Html.RenderPartial`, `Html.RenderPartialAsync`
-  - `LinkGenerator.GetPathByAction`, `LinkGenerator.GetUriByAction`
-  - `View("ViewName", ...)` and `PartialView("ViewName", ...)` → jumps to `<ViewName>.cshtml`
+  - `LinkGenerator.GetPathByAction`, `LinkGenerator.GetUriByAction`, `LinkGenerator.GetPathByPage`, `LinkGenerator.GetUriByPage`
+  - `View("ViewName", ...)`, `PartialView("ViewName", ...)`, and `Partial("ViewName", ...)` → jumps to `<ViewName>.cshtml`
 - **Area & Feature-Folder Support**:
   - Supports `ControllerNamespaceAreaConvention` (controller `namespace` sets the area automatically, e.g. `namespace V2;`) as well as `[Area("...")]` / `[Area(nameof(...))]`.
   - Discovers controllers anywhere in the workspace, including feature folders under `Views/` and `Areas/*/Views/`.

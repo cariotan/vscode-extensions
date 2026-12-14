@@ -213,3 +213,106 @@ test('parses Html.Partial / Html.PartialAsync in Razor', () => {
 	assert.equal(ctx.viewName, '_AltchaWidget');
 	assert.equal(ctx.source, 'csharp-call');
 });
+
+test('parses Razor Pages asp-page and asp-page-handler tag helpers', () => {
+	const code = `
+		<form
+			asp-page="/Orders/Edit"
+			asp-page-handler="Cancel"
+			asp-area="Admin"
+		>
+			<button type="submit" asp-page-handler="Delete">Delete</button>
+		</form>
+	`;
+
+	// Cursor on asp-page -> navigates to the page
+	const ctxPage = parseCursorContext(code, offsetInside(code, '/Orders/Edit'), 'Pages/Orders/Index.cshtml');
+	assert.ok(ctxPage);
+	assert.equal(ctxPage.kind, 'page');
+	assert.equal(ctxPage.pageName, '/Orders/Edit');
+	assert.equal(ctxPage.handlerName, null);
+	assert.deepEqual(ctxPage.area, { kind: 'explicit', value: 'Admin' });
+	assert.equal(ctxPage.httpMethodHint, 'POST');
+	assert.equal(ctxPage.source, 'tag-helper');
+
+	// Cursor on asp-page-handler with sibling asp-page
+	const ctxHandler = parseCursorContext(code, offsetInside(code, 'Cancel'), 'Pages/Orders/Index.cshtml');
+	assert.ok(ctxHandler);
+	assert.equal(ctxHandler.kind, 'page');
+	assert.equal(ctxHandler.pageName, '/Orders/Edit');
+	assert.equal(ctxHandler.handlerName, 'Cancel');
+	assert.deepEqual(ctxHandler.area, { kind: 'explicit', value: 'Admin' });
+	assert.equal(ctxHandler.httpMethodHint, 'POST');
+
+	// Cursor on button asp-page-handler without asp-page -> current page, POST hint
+	const ctxBtn = parseCursorContext(code, offsetInside(code, 'Delete'), 'Pages/Orders/Index.cshtml');
+	assert.ok(ctxBtn);
+	assert.equal(ctxBtn.kind, 'page');
+	assert.equal(ctxBtn.pageName, null);
+	assert.equal(ctxBtn.handlerName, 'Delete');
+	assert.equal(ctxBtn.httpMethodHint, 'POST');
+
+	// Anchor tag gets GET hint
+	const linkCode = `<a asp-page="./Details" asp-page-handler="Export">Export</a>`;
+	const ctxLink = parseCursorContext(linkCode, offsetInside(linkCode, 'Export'), 'Pages/Orders/Index.cshtml');
+	assert.ok(ctxLink);
+	assert.equal(ctxLink.kind, 'page');
+	assert.equal(ctxLink.pageName, './Details');
+	assert.equal(ctxLink.handlerName, 'Export');
+	assert.equal(ctxLink.httpMethodHint, 'GET');
+});
+
+test('parses C# Razor Pages calls: RedirectToPage, Url.Page, LinkGenerator.GetPathByPage, Partial', () => {
+	// RedirectToPage with page and area
+	const code1 = `return RedirectToPage("/Account/Login", new { area = "Identity" });`;
+	const ctx1 = parseCursorContext(code1, offsetInside(code1, '/Account/Login'), 'Pages/Index.cshtml.cs');
+	assert.ok(ctx1);
+	assert.equal(ctx1.kind, 'page');
+	assert.equal(ctx1.pageName, '/Account/Login');
+	assert.equal(ctx1.handlerName, null);
+	assert.deepEqual(ctx1.area, { kind: 'explicit', value: 'Identity' });
+
+	// RedirectToPage with page and handler
+	const code2 = `return RedirectToPage("./Index", "Export", new { area = "" });`;
+	const ctx2Page = parseCursorContext(code2, offsetInside(code2, './Index'), 'Pages/Orders/Edit.cshtml.cs');
+	assert.ok(ctx2Page);
+	assert.equal(ctx2Page.pageName, './Index');
+	assert.equal(ctx2Page.handlerName, null);
+	assert.deepEqual(ctx2Page.area, { kind: 'explicit', value: '' });
+
+	const ctx2Handler = parseCursorContext(code2, offsetInside(code2, 'Export'), 'Pages/Orders/Edit.cshtml.cs');
+	assert.ok(ctx2Handler);
+	assert.equal(ctx2Handler.pageName, './Index');
+	assert.equal(ctx2Handler.handlerName, 'Export');
+
+	// Named args handler-only RedirectToPage
+	const code3 = `return RedirectToPage(pageHandler: "Refresh");`;
+	const ctx3 = parseCursorContext(code3, offsetInside(code3, 'Refresh'), 'Pages/Index.cshtml.cs');
+	assert.ok(ctx3);
+	assert.equal(ctx3.kind, 'page');
+	assert.equal(ctx3.pageName, null);
+	assert.equal(ctx3.handlerName, 'Refresh');
+
+	// Inline @Url.Page in Razor
+	const code4 = `<a href='@Url.Page("/Orders/Details", "Download", new { area = "Admin" })'>Download</a>`;
+	const ctx4 = parseCursorContext(code4, offsetInside(code4, 'Download'), 'Pages/Index.cshtml');
+	assert.ok(ctx4);
+	assert.equal(ctx4.kind, 'page');
+	assert.equal(ctx4.pageName, '/Orders/Details');
+	assert.equal(ctx4.handlerName, 'Download');
+	assert.deepEqual(ctx4.area, { kind: 'explicit', value: 'Admin' });
+
+	// LinkGenerator.GetPathByPage with HttpContext
+	const code5 = `var url = linkGenerator.GetPathByPage(HttpContext, "/Privacy");`;
+	const ctx5 = parseCursorContext(code5, offsetInside(code5, '/Privacy'), 'Pages/Index.cshtml.cs');
+	assert.ok(ctx5);
+	assert.equal(ctx5.kind, 'page');
+	assert.equal(ctx5.pageName, '/Privacy');
+
+	// PageModel.Partial("_StatusMessage", model)
+	const code6 = `return Partial("_StatusMessage", model);`;
+	const ctx6 = parseCursorContext(code6, offsetInside(code6, '_StatusMessage'), 'Pages/Index.cshtml.cs');
+	assert.ok(ctx6);
+	assert.equal(ctx6.kind, 'view');
+	assert.equal(ctx6.viewName, '_StatusMessage');
+});

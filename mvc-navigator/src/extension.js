@@ -137,7 +137,7 @@ function activate(context) {
 		if (!ctx) {
 			if (showStatusMessages) {
 				vscode.window.setStatusBarMessage(
-					'MVC Navigator: Cursor is not inside a recognized MVC action, controller, or view string.',
+					'MVC Navigator: Cursor is not inside a recognized MVC or Razor Pages string.',
 					3000
 				);
 			}
@@ -149,7 +149,7 @@ function activate(context) {
 
 		if (targets.length === 0) {
 			if (showStatusMessages) {
-				const name = ctx.kind === 'view' ? ctx.viewName : ctx.actionName;
+				const name = getContextDisplayName(ctx);
 				vscode.window.setStatusBarMessage(`MVC Navigator: No matching target found for "${name}".`, 3000);
 			}
 			return false;
@@ -169,7 +169,7 @@ function activate(context) {
 				target: t
 			})),
 			{
-				placeHolder: `Select target for "${ctx.kind === 'view' ? ctx.viewName : ctx.actionName}"`
+				placeHolder: `Select target for "${getContextDisplayName(ctx)}"`
 			}
 		);
 
@@ -307,6 +307,16 @@ async function readFileText(uri) {
 		return openDoc.getText();
 	}
 	return fs.promises.readFile(uri.fsPath, 'utf8');
+}
+
+function getContextDisplayName(ctx) {
+	if (ctx.kind === 'view') {
+		return ctx.viewName;
+	}
+	if (ctx.kind === 'page') {
+		return ctx.pageName || ctx.handlerName;
+	}
+	return ctx.actionName;
 }
 
 function isExcludedPath(fsPath) {
