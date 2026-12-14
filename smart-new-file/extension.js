@@ -25,7 +25,7 @@ function activate(context)
 
 		const quickPick = vscode.window.createQuickPick()
 		quickPick.title = 'Smart New File'
-		quickPick.placeholder = 'Enter filename, /folder/file (root or existing folder), folder/file, or path/file$'
+		quickPick.placeholder = 'Enter filename or folder/path/file'
 		quickPick.matchOnDescription = true
 		quickPick.sortByLabel = false
 
@@ -39,127 +39,38 @@ function activate(context)
 		function buildItems(rawValue)
 		{
 			const input = (rawValue || '').trim()
-			if(!input)
-			{
-				return []
-			}
-
-			// 1. Explicit workspace-root path using trailing '$'
-			if(input.endsWith('$'))
-			{
-				if(!workspaceRoot)
-				{
-					return [
-					{
-						label: '$(error) A workspace folder is required for root ($) paths.',
-						alwaysShow: true,
-						isError: true
-					}]
-				}
-
-				const normalized = input.slice(0, -1).trim()
-				const cleaned = normalized.replace(/^\/+/, '')
-				if(!cleaned)
-				{
-					return []
-				}
-
-				const isDirOnly = normalized.endsWith('/')
-				const icon = isDirOnly ? '$(new-folder)' : '$(new-file)'
-				const targetPath = path.join(workspaceRoot, cleaned)
-
-				return [
-				{
-					label: `${icon} ${cleaned}`,
-					description: 'Workspace root',
-					alwaysShow: true,
-					fullPath: targetPath,
-					isDirOnly
-				}]
-			}
-
-			const hasLeadingSlash = input.startsWith('/')
-			const cleaned = hasLeadingSlash ? input.replace(/^\/+/, '') : input
+			const cleaned = input.replace(/^\/+/, '')
 			if(!cleaned)
 			{
 				return []
 			}
 
-			// 2. Plain filename (no '/' after stripping any leading '/')
+			// 1. Plain filename (no '/') -> relative to current file + workspace root
 			if(!cleaned.includes('/'))
 			{
-				if(hasLeadingSlash)
-				{
-					if(!workspaceRoot)
-					{
-						return [
-						{
-							label: '$(error) A workspace folder is required for root (/) paths.',
-							alwaysShow: true,
-							isError: true
-						}]
-					}
+				const items = []
 
-					return [
+				if(activeDir)
+				{
+					const activeFullPath = path.join(activeDir, cleaned)
+					const relBase = workspaceRoot
+						? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
+						: ''
+					const displayPath = relBase ? `${relBase}/${cleaned}` : cleaned
+
+					items.push(
 					{
-						label: `$(new-file) ${cleaned}`,
-						description: 'Workspace root',
+						label: `$(new-file) ${displayPath}`,
+						description: 'Relative to current file',
 						alwaysShow: true,
-						fullPath: path.join(workspaceRoot, cleaned),
+						fullPath: activeFullPath,
 						isDirOnly: false
-					}]
+					})
 				}
 
-				const baseDir = activeDir || workspaceRoot
-				const targetPath = path.join(baseDir, cleaned)
-				const relBase = workspaceRoot && activeDir
-					? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
-					: ''
-				const displayPath = relBase ? `${relBase}/${cleaned}` : cleaned
-				const description = activeDir ? 'Relative to current file' : 'Workspace root'
-
-				return [
+				if(workspaceRoot)
 				{
-					label: `$(new-file) ${displayPath}`,
-					description,
-					alwaysShow: true,
-					fullPath: targetPath,
-					isDirOnly: false
-				}]
-			}
-
-			// 3. Path with directory prefix -> search matching existing directories
-			const isDirOnly = cleaned.endsWith('/')
-			const trimmed = isDirOnly ? cleaned.slice(0, -1) : cleaned
-			const lastSlash = trimmed.lastIndexOf('/')
-			const dirQuery = isDirOnly ? trimmed : trimmed.slice(0, lastSlash)
-			const fileName = isDirOnly ? '' : trimmed.slice(lastSlash + 1)
-			const icon = isDirOnly ? '$(new-folder)' : '$(new-file)'
-
-			const matches = workspaceRoot && cachedDirs
-				? findMatchingDirectoriesFromList(cachedDirs, dirQuery).slice(0, 100)
-				: []
-
-			const seenPaths = new Set()
-			const items = matches.map(relDir =>
-			{
-				const displayPath = fileName ? `${relDir}/${fileName}` : `${relDir}/`
-				const fullPath = path.join(workspaceRoot, relDir, fileName)
-				seenPaths.add(fullPath.toLowerCase())
-				return {
-					label: `${icon} ${displayPath}`,
-					alwaysShow: true,
-					fullPath,
-					isDirOnly
-				}
-			})
-
-			// If leading '/', also include Workspace root option (when not already in matches)
-			if(hasLeadingSlash && workspaceRoot)
-			{
-				const rootFullPath = path.join(workspaceRoot, cleaned)
-				if(!seenPaths.has(rootFullPath.toLowerCase()))
-				{
+					const rootFullPath = path.join(workspaceRoot, cleaned)
 					if(items.length > 0)
 					{
 						items.push(
@@ -171,18 +82,68 @@ function activate(context)
 
 					items.push(
 					{
-						label: `${icon} ${cleaned}`,
+						label: `$(new-file) ${cleaned}`,
 						description: 'Workspace root',
 						alwaysShow: true,
 						fullPath: rootFullPath,
-						isDirOnly
+						isDirOnly: false
 					})
 				}
+
+				return items
 			}
 
-			// Append the active file's relative path at the bottom for non-leading-'/' paths
-			if(!hasLeadingSlash && activeDir)
+			// 2. Path with directory prefix -> search matching existing directories + workspace root + relative to current file
+			const isDirOnly = cleaned.endsWith('/')
+			const trimmed = isDirOnly ? cleaned.slice(0, -1) : cleaned
+			const lastSlash = trimmed.lastIndexOf('/')
+			const dirQuery = isDirOnly ? trimmed : trimmed.slice(0, lastSlash)
+			const fileName = isDirOnly ? '' : trimmed.slice(lastSlash + 1)
+			const icon = isDirOnly ? '$(new-folder)' : '$(new-file)'
+
+			const matches = workspaceRoot && cachedDirs
+				? findMatchingDirectoriesFromList(cachedDirs, dirQuery).slice(0, 100)
+				: []
+
+			const items = matches.map(relDir =>
 			{
+				const displayPath = fileName ? `${relDir}/${fileName}` : `${relDir}/`
+				const fullPath = path.join(workspaceRoot, relDir, fileName)
+				return {
+					label: `${icon} ${displayPath}`,
+					alwaysShow: true,
+					fullPath,
+					isDirOnly
+				}
+			})
+
+			// Always include Workspace root option
+			if(workspaceRoot)
+			{
+				const rootFullPath = path.join(workspaceRoot, cleaned)
+				if(items.length > 0)
+				{
+					items.push(
+					{
+						label: 'Workspace root',
+						kind: vscode.QuickPickItemKind.Separator
+					})
+				}
+
+				items.push(
+				{
+					label: `${icon} ${cleaned}`,
+					description: 'Workspace root',
+					alwaysShow: true,
+					fullPath: rootFullPath,
+					isDirOnly
+				})
+			}
+
+			// Always append the active file's relative path at the bottom
+			if(activeDir)
+			{
+				const activeFullPath = path.join(activeDir, dirQuery, fileName)
 				const relActiveDir = workspaceRoot
 					? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
 					: activeDir.replace(/\\/g, '/')
@@ -205,7 +166,7 @@ function activate(context)
 					label: `${icon} ${relativeDisplay}`,
 					description: 'Relative to current file',
 					alwaysShow: true,
-					fullPath: path.join(activeDir, dirQuery, fileName),
+					fullPath: activeFullPath,
 					isDirOnly
 				})
 			}
@@ -216,36 +177,24 @@ function activate(context)
 		function updateItems(value)
 		{
 			const input = (value || '').trim()
-			const hasLeadingSlash = input.startsWith('/')
-			const cleaned = hasLeadingSlash ? input.replace(/^\/+/, '') : input
+			const cleaned = input.replace(/^\/+/, '')
 
-			if(!input || !cleaned)
+			if(!cleaned)
 			{
 				quickPick.title = 'Smart New File'
 			}
-			else if(input.endsWith('$'))
-			{
-				quickPick.title = 'Smart New File: Workspace Root'
-			}
 			else if(!cleaned.includes('/'))
 			{
-				if(hasLeadingSlash)
-				{
-					quickPick.title = 'Smart New File: Workspace Root'
-				}
-				else
-				{
-					quickPick.title = activeDir ? 'Smart New File: Current Folder' : 'Smart New File: Workspace Root'
-				}
+				quickPick.title = activeDir && workspaceRoot
+					? 'Smart New File: Current Folder or Root'
+					: (activeDir ? 'Smart New File: Current Folder' : 'Smart New File: Workspace Root')
 			}
 			else
 			{
-				quickPick.title = hasLeadingSlash
-					? 'Smart New File: Match Folder or Root'
-					: 'Smart New File: Match Folder'
+				quickPick.title = 'Smart New File: Match Folder or Root'
 			}
 
-			const needsDirs = Boolean(workspaceRoot && !input.endsWith('$') && cleaned.includes('/'))
+			const needsDirs = Boolean(workspaceRoot && cleaned.includes('/'))
 			quickPick.busy = needsDirs && cachedDirs === null
 			quickPick.items = buildItems(value)
 		}
@@ -275,20 +224,7 @@ function activate(context)
 				selected = freshItems.find(item => item.fullPath)
 			}
 
-			if(!selected)
-			{
-				quickPick.hide()
-				return
-			}
-
-			if(selected.isError)
-			{
-				quickPick.hide()
-				vscode.window.showErrorMessage('A workspace folder is required for root (/ or $) paths.')
-				return
-			}
-
-			if(!selected.fullPath)
+			if(!selected || !selected.fullPath)
 			{
 				quickPick.hide()
 				return
