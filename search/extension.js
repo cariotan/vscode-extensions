@@ -610,7 +610,7 @@ function activate(context)
 		{
 			const val = quickPick.value
 			const trimmed = val.trim()
-			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>') || trimmed.startsWith('/'))
+			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>') || val.includes('/'))
 			{
 				return
 			}
@@ -635,19 +635,6 @@ function activate(context)
 			}
 
 			const trimmedValue = value.trim()
-
-			// --- / Smart New File Mode (requires leading /) ---
-			if(trimmedValue.startsWith('/'))
-			{
-				const newFileQuery = trimmedValue.replace(/^\/+/, '').trim()
-				quickPick.hide()
-				vscode.commands.executeCommand('smartNewFile.create', newFileQuery).then(undefined, err =>
-				{
-					console.error('[CustomSearch] Failed to invoke smartNewFile.create:', err)
-					vscode.window.showErrorMessage('Smart New File extension is not available.')
-				})
-				return
-			}
 
 			// --- > Command Palette Mode (supports >query or query>) ---
 			if(trimmedValue.startsWith('>') || trimmedValue.endsWith('>'))
@@ -790,6 +777,18 @@ function activate(context)
 				return
 			}
 			// --- END: ? Text Search Mode ---
+
+			// --- / Smart New File Mode (any '/' transfers text verbatim) ---
+			if(value.includes('/'))
+			{
+				quickPick.hide()
+				vscode.commands.executeCommand('smartNewFile.create', value).then(undefined, err =>
+				{
+					console.error('[CustomSearch] Failed to invoke smartNewFile.create:', err)
+					vscode.window.showErrorMessage('Smart New File extension is not available.')
+				})
+				return
+			}
 
 			// 1. Process files immediately
 			const { terms, rawQueryWithoutSpaces, activeFileItems } = updateFileResults(value)

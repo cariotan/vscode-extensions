@@ -19,122 +19,208 @@ function activate(context)
 			return
 		}
 
-		const initial = typeof initialValue === 'string' ? initialValue : ''
-		const rawInput = await vscode.window.showInputBox(
-		{
-			prompt: 'Enter filename, /root/path/file (or path/file$), or folder/path/file',
-			placeHolder: 'home/partials/Support.cshtml',
-			value: initial,
-			valueSelection: [initial.length, initial.length]
-		})
-
-		if(!rawInput || !rawInput.trim())
-		{
-			return
-		}
-
-		const input = rawInput.trim()
-
-		// 1. Root-relative path using leading '/' or trailing '$'
-		if(input.startsWith('/') || input.endsWith('$'))
-		{
-			if(!workspaceRoot)
-			{
-				vscode.window.showErrorMessage('A workspace folder is required for root (/ or $) paths.')
-				return
-			}
-
-			const normalized = input.endsWith('$') ? input.slice(0, -1).trim() : input
-			const cleaned = normalized.replace(/^\/+/, '')
-			if(!cleaned)
-			{
-				return
-			}
-
-			const targetPath = path.join(workspaceRoot, cleaned)
-			await createAndOpen(targetPath, normalized.endsWith('/'))
-			return
-		}
-
-		// 2. Plain filename (no '/') -> create next to active file (or workspace root)
-		if(!input.includes('/'))
-		{
-			const baseDir = activeDir || workspaceRoot
-			const targetPath = path.join(baseDir, input)
-			await createAndOpen(targetPath, false)
-			return
-		}
-
-		// 3. Relative path with directory prefix -> search matching directories
-		const isDirOnly = input.endsWith('/')
-		const trimmed = isDirOnly ? input.slice(0, -1) : input
-		const lastSlash = trimmed.lastIndexOf('/')
-		const dirQuery = isDirOnly ? trimmed : trimmed.slice(0, lastSlash)
-		const fileName = isDirOnly ? '' : trimmed.slice(lastSlash + 1)
-
 		const config = vscode.workspace.getConfiguration('smartNewFile')
 		const ignoredList = config.get('ignoredFolders', ['node_modules', '.git', 'bin', 'obj'])
 		const ignoredSet = new Set(ignoredList.map(folder => folder.toLowerCase()))
 
-		const matches = workspaceRoot
-			? await findMatchingDirectories(workspaceRoot, dirQuery, ignoredSet)
-			: []
+		const quickPick = vscode.window.createQuickPick()
+		quickPick.title = 'Smart New File'
+		quickPick.placeholder = 'Enter filename, /root/path/file (or path/file$), or folder/path/file'
+		quickPick.matchOnDescription = true
+		quickPick.sortByLabel = false
 
-		const items = matches.map(relDir =>
+		let cachedDirs = null
+		let isDisposed = false
+
+		const dirScanPromise = workspaceRoot
+			? collectDirectories(workspaceRoot, ignoredSet)
+			: Promise.resolve([])
+
+		function buildItems(rawValue)
 		{
-			const displayPath = fileName ? `${relDir}/${fileName}` : `${relDir}/`
-			return {
-				label: displayPath,
-				fullPath: path.join(workspaceRoot, relDir, fileName)
-			}
-		})
-
-		// Append the active file's relative path at the bottom
-		if(activeDir)
-		{
-			const relActiveDir = workspaceRoot
-				? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
-				: activeDir.replace(/\\/g, '/')
-
-			const relativeDisplay = relActiveDir
-				? `${relActiveDir}/${dirQuery}${fileName ? '/' + fileName : '/'}`
-				: `${dirQuery}${fileName ? '/' + fileName : '/'}`
-
-			if(items.length > 0)
+			const input = (rawValue || '').trim()
+			if(!input)
 			{
+				return []
+			}
+
+			// 1. Root-relative path using leading '/' or trailing '$'
+			if(input.startsWith('/') || input.endsWith('$'))
+			{
+				if(!workspaceRoot)
+				{
+					return [
+					{
+						label: '$(error) A workspace folder is required for root (/ or $) paths.',
+						alwaysShow: true,
+						isError: true
+					}]
+				}
+
+				const normalized = input.endsWith('$') ? input.slice(0, -1).trim() : input
+				const cleaned = normalized.replace(/^\/+/, '')
+				if(!cleaned)
+				{
+					return []
+				}
+
+				const isDirOnly = normalized.endsWith('/')
+				const icon = isDirOnly ? '$(new-folder)' : '$(new-file)'
+				const targetPath = path.join(workspaceRoot, cleaned)
+
+				return [
+				{
+					label: `${icon} ${cleaned}`,
+					description: 'Workspace root',
+					alwaysShow: true,
+					fullPath: targetPath,
+					isDirOnly
+				}]
+			}
+
+			// 2. Plain filename (no '/') -> create next to active file (or workspace root)
+			if(!input.includes('/'))
+			{
+				const baseDir = activeDir || workspaceRoot
+				const targetPath = path.join(baseDir, input)
+				const relBase = workspaceRoot && activeDir
+					? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
+					: ''
+				const displayPath = relBase ? `${relBase}/${input}` : input
+				const description = activeDir ? 'Relative to current file' : 'Workspace root'
+
+				return [
+				{
+					label: `$(new-file) ${displayPath}`,
+					description,
+					alwaysShow: true,
+					fullPath: targetPath,
+					isDirOnly: false
+				}]
+			}
+
+			// 3. Relative path with directory prefix -> search matching directories
+			const isDirOnly = input.endsWith('/')
+			const trimmed = isDirOnly ? input.slice(0, -1) : input
+			const lastSlash = trimmed.lastIndexOf('/')
+			const dirQuery = isDirOnly ? trimmed : trimmed.slice(0, lastSlash)
+			const fileName = isDirOnly ? '' : trimmed.slice(lastSlash + 1)
+			const icon = isDirOnly ? '$(new-folder)' : '$(new-file)'
+
+			const matches = workspaceRoot && cachedDirs
+				? findMatchingDirectoriesFromList(cachedDirs, dirQuery).slice(0, 100)
+				: []
+
+			const items = matches.map(relDir =>
+			{
+				const displayPath = fileName ? `${relDir}/${fileName}` : `${relDir}/`
+				return {
+					label: `${icon} ${displayPath}`,
+					alwaysShow: true,
+					fullPath: path.join(workspaceRoot, relDir, fileName),
+					isDirOnly
+				}
+			})
+
+			// Append the active file's relative path at the bottom
+			if(activeDir)
+			{
+				const relActiveDir = workspaceRoot
+					? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
+					: activeDir.replace(/\\/g, '/')
+
+				const relativeDisplay = relActiveDir
+					? `${relActiveDir}/${dirQuery}${fileName ? '/' + fileName : '/'}`
+					: `${dirQuery}${fileName ? '/' + fileName : '/'}`
+
+				if(items.length > 0)
+				{
+					items.push(
+					{
+						label: 'Relative to current file',
+						kind: vscode.QuickPickItemKind.Separator
+					})
+				}
+
 				items.push(
 				{
-					label: 'Relative to current file',
-					kind: vscode.QuickPickItemKind.Separator
+					label: `${icon} ${relativeDisplay}`,
+					description: 'Relative to current file',
+					alwaysShow: true,
+					fullPath: path.join(activeDir, dirQuery, fileName),
+					isDirOnly
 				})
 			}
 
-			items.push(
+			return items
+		}
+
+		function updateItems(value)
+		{
+			const input = (value || '').trim()
+			const needsDirs = Boolean(workspaceRoot && input.includes('/') && !input.startsWith('/') && !input.endsWith('$'))
+			quickPick.busy = needsDirs && cachedDirs === null
+			quickPick.items = buildItems(value)
+		}
+
+		dirScanPromise.then(dirs =>
+		{
+			cachedDirs = dirs
+			if(!isDisposed)
 			{
-				label: relativeDisplay,
-				description: 'Relative to current file',
-				fullPath: path.join(activeDir, dirQuery, fileName)
-			})
-		}
-
-		if(items.length === 0)
-		{
-			vscode.window.showErrorMessage(`No matching directories found for '${dirQuery}'.`)
-			return
-		}
-
-		const picked = await vscode.window.showQuickPick(items,
-		{
-			placeHolder: `Select destination for ${fileName || dirQuery}`,
-			matchOnDescription: true
+				updateItems(quickPick.value)
+			}
 		})
 
-		if(!picked)
+		quickPick.onDidChangeValue(value =>
 		{
-			return
-		}
+			updateItems(value)
+		})
 
-		await createAndOpen(picked.fullPath, isDirOnly)
+		quickPick.onDidAccept(async () =>
+		{
+			let selected = quickPick.selectedItems[0]
+
+			if(!selected && cachedDirs === null && workspaceRoot)
+			{
+				cachedDirs = await dirScanPromise
+				const freshItems = buildItems(quickPick.value)
+				selected = freshItems.find(item => item.fullPath)
+			}
+
+			if(!selected)
+			{
+				quickPick.hide()
+				return
+			}
+
+			if(selected.isError)
+			{
+				quickPick.hide()
+				vscode.window.showErrorMessage('A workspace folder is required for root (/ or $) paths.')
+				return
+			}
+
+			if(!selected.fullPath)
+			{
+				quickPick.hide()
+				return
+			}
+
+			quickPick.hide()
+			await createAndOpen(selected.fullPath, selected.isDirOnly)
+		})
+
+		quickPick.onDidHide(() =>
+		{
+			isDisposed = true
+			quickPick.dispose()
+		})
+
+		const initial = typeof initialValue === 'string' ? initialValue : ''
+		quickPick.value = initial
+		updateItems(initial)
+		quickPick.show()
 	})
 
 	context.subscriptions.push(disposable)
@@ -159,16 +245,9 @@ function getWorkspaceFolder(activeUri)
 	return null
 }
 
-async function findMatchingDirectories(rootDir, dirQuery, ignoredSet)
+async function collectDirectories(rootDir, ignoredSet)
 {
-	const rawQuerySegments = dirQuery.split('/').filter(Boolean)
-	if(rawQuerySegments.length === 0)
-	{
-		return []
-	}
-
-	const lowerQuerySegments = rawQuerySegments.map(segment => segment.toLowerCase())
-	const bestByPath = new Map()
+	const dirs = []
 
 	async function walk(currentDir, relPath)
 	{
@@ -182,6 +261,7 @@ async function findMatchingDirectories(rootDir, dirQuery, ignoredSet)
 			return
 		}
 
+		const subWalks = []
 		for(const entry of entries)
 		{
 			if(!entry.isDirectory())
@@ -195,23 +275,44 @@ async function findMatchingDirectories(rootDir, dirQuery, ignoredSet)
 			}
 
 			const nextRel = relPath ? `${relPath}/${entry.name}` : entry.name
+			dirs.push(nextRel)
+			subWalks.push(walk(path.join(currentDir, entry.name), nextRel))
+		}
 
-			const match = matchDirectory(nextRel, rawQuerySegments, lowerQuerySegments)
-			if(match)
-			{
-				const key = match.relDir.toLowerCase()
-				const existing = bestByPath.get(key)
-				if(!existing || match.matchedSegments > existing.matchedSegments)
-				{
-					bestByPath.set(key, match)
-				}
-			}
-
-			await walk(path.join(currentDir, entry.name), nextRel)
+		if(subWalks.length > 0)
+		{
+			await Promise.all(subWalks)
 		}
 	}
 
 	await walk(rootDir, '')
+	return dirs
+}
+
+function findMatchingDirectoriesFromList(dirs, dirQuery)
+{
+	const rawQuerySegments = dirQuery.split('/').filter(Boolean)
+	if(rawQuerySegments.length === 0)
+	{
+		return []
+	}
+
+	const lowerQuerySegments = rawQuerySegments.map(segment => segment.toLowerCase())
+	const bestByPath = new Map()
+
+	for(let i = 0; i < dirs.length; i++)
+	{
+		const match = matchDirectory(dirs[i], rawQuerySegments, lowerQuerySegments)
+		if(match)
+		{
+			const key = match.relDir.toLowerCase()
+			const existing = bestByPath.get(key)
+			if(!existing || match.matchedSegments > existing.matchedSegments)
+			{
+				bestByPath.set(key, match)
+			}
+		}
+	}
 
 	return Array.from(bestByPath.values())
 		.sort((a, b) => b.matchedSegments - a.matchedSegments || a.relDir.length - b.relDir.length || a.relDir.localeCompare(b.relDir))
