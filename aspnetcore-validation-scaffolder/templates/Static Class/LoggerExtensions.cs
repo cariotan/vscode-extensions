@@ -1,35 +1,30 @@
-using System.Runtime.CompilerServices;
-#if DEBUG
-using System.Text.RegularExpressions;
-#endif
-
-public readonly struct CallerLogger(Microsoft.Extensions.Logging.ILogger logger, string file, int line)
+public readonly struct CallerLogger(ILogger logger, string file, int line)
 {
-	readonly Microsoft.Extensions.Logging.ILogger logger = logger;
+	readonly ILogger logger = logger;
 	readonly string file = file;
 	readonly int line = line;
 
 	public void Info(string message, params object[] args)
 	{
-		Log(Microsoft.Extensions.Logging.LogLevel.Information, null, message, args);
+		Log(LogLevel.Information, null, message, args);
 	}
 
 	public void Warning(string message, params object[] args)
 	{
-		Log(Microsoft.Extensions.Logging.LogLevel.Warning, null, message, args);
+		Log(LogLevel.Warning, null, message, args);
 	}
 
 	public void Error(string message, params object[] args)
 	{
-		Log(Microsoft.Extensions.Logging.LogLevel.Error, null, message, args);
+		Log(LogLevel.Error, null, message, args);
 	}
 
 	public void Error(Exception exception, string message, params object[] args)
 	{
-		Log(Microsoft.Extensions.Logging.LogLevel.Error, exception, message, args);
+		Log(LogLevel.Error, exception, message, args);
 	}
 
-	void Log(Microsoft.Extensions.Logging.LogLevel level, Exception? exception, string message, object[] args)
+	void Log(LogLevel level, Exception? exception, string message, object[] args)
 	{
 		if(args.Length == 0)
 		{
@@ -50,7 +45,7 @@ public readonly struct CallerLogger(Microsoft.Extensions.Logging.ILogger logger,
 		var log = exception == null
 			? LogJsHelper.Format(message, args)
 			: $"{LogJsHelper.Format(message, args)}\n{exception}";
-		StaticMethods.Js(log);
+		Js(log);
 #endif
 	}
 }
@@ -58,7 +53,7 @@ public readonly struct CallerLogger(Microsoft.Extensions.Logging.ILogger logger,
 public static class LoggerExtensions
 {
 	public static CallerLogger Here(
-		this Microsoft.Extensions.Logging.ILogger logger,
+		this ILogger logger,
 		[CallerFilePath] string file = "",
 		[CallerLineNumber] int line = 0)
 	{

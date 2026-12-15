@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Reflection.Metadata;
-using System.Text.Json;
 
 // Register your handler at the assembly level
 [assembly: MetadataUpdateHandler(typeof(StaticMethods))]

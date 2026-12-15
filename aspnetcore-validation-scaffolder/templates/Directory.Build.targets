@@ -76,8 +76,6 @@
 
 			<!-- Logging -->
 			<_OptionalUsing Include="Serilog" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Serilog'))" />
-			<_OptionalUsing Include="Microsoft.Extensions.Logging" Alias="MicrosoftLogger" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Logging.Abstractions'))" />
-			<_OptionalUsing Include="Microsoft.Extensions.Logging.LogLevel" Alias="MicrosoftLogLevel" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Logging.Abstractions'))" />
 			<_OptionalUsing Include="Microsoft.Extensions.Logging.ILogger" Alias="ILogger" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.Extensions.Logging.Abstractions'))" />
 
 			<!-- Custom / Static Imports -->

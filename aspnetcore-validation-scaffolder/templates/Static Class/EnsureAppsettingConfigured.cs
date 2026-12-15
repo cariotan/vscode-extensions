@@ -1,11 +1,7 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
-
 static partial class StaticMethods
 {
-	public static void EnsureAppsettingConfigured(WebApplicationBuilder builder)
+	public static void EnsureAppsettingConfigured(this IConfiguration configuration)
 	{
-		ConfigurationManager configuration = builder.Configuration;
 		JsonObject missingConfig = new();
 
 		void RequireObject(string key, JsonNode value)

@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 public static class ReflectionFromServicesValidator
 {
-	public static void Validate(IServiceCollection services)
+	public static void ValidateFromServicesAttribute(this IServiceCollection services)
 	{
 		// Map ServiceType -> ImplementationType directly as actual C# Types
 		var registeredTypes = new Dictionary<Type, Type>();

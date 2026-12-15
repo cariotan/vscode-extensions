@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -136,12 +137,12 @@ public sealed class MvcRouteValidationHostedService(
 	public async Task StartAsync(CancellationToken cancellationToken)
 	{
 		await ValidateMvcRoutesAsync(cancellationToken);
-		StaticMethods.OnHotReloadApplied += HandleHotReloadApplied;
+		OnHotReloadApplied += HandleHotReloadApplied;
 	}
 
 	public Task StopAsync(CancellationToken cancellationToken)
 	{
-		StaticMethods.OnHotReloadApplied -= HandleHotReloadApplied;
+		OnHotReloadApplied -= HandleHotReloadApplied;
 		lock(_hotReloadLock)
 		{
 			_isStopped = true;
@@ -156,7 +157,7 @@ public sealed class MvcRouteValidationHostedService(
 	{
 		if(Configuration_GetString("RerunValidatorsOnHotReload", configuration, "false") != "true")
 		{
-			StaticMethods.ClearValidationError(nameof(MvcRouteValidationHostedService));
+			ClearValidationError(nameof(MvcRouteValidationHostedService));
 			return;
 		}
 
@@ -181,7 +182,7 @@ public sealed class MvcRouteValidationHostedService(
 				// Allow ASP.NET Core's own MetadataUpdateHandler to refresh action descriptors and debounce rapid saves.
 				await Task.Delay(250, token);
 				await ValidateMvcRoutesAsync(token);
-				StaticMethods.ClearValidationError(nameof(MvcRouteValidationHostedService));
+				ClearValidationError(nameof(MvcRouteValidationHostedService));
 			}
 			catch(OperationCanceledException)
 			{
@@ -191,7 +192,7 @@ public sealed class MvcRouteValidationHostedService(
 			{
 				const string title = "MVC ROUTE VALIDATION FAILED (Hot Reload)";
 				WriteHotReloadErrorBanner(title, ex.Message);
-				StaticMethods.ReportValidationError(nameof(MvcRouteValidationHostedService), title, ex.Message);
+				ReportValidationError(nameof(MvcRouteValidationHostedService), title, ex.Message);
 			}
 		}, token);
 	}
@@ -3247,7 +3248,7 @@ public sealed class MvcRouteValidationHostedService(
 			}
 		}
 
-		private static void CollectParameterDescriptor(Microsoft.AspNetCore.Mvc.Abstractions.ParameterDescriptor parameter, ActionParameterSet paramSet)
+		private static void CollectParameterDescriptor(ParameterDescriptor parameter, ActionParameterSet paramSet)
 		{
 			if(parameter.BindingInfo?.BindingSource == BindingSource.Services ||
 				parameter.ParameterType == typeof(CancellationToken))

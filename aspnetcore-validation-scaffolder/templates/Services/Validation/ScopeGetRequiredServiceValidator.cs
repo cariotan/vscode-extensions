@@ -1,6 +1,4 @@
 using System.Reflection;
-using System.Text;
-using System.Text.RegularExpressions;
 
 public static class ScopeGetRequiredServiceValidator
 {
@@ -41,7 +39,7 @@ public static class ScopeGetRequiredServiceValidator
 		["string"] = typeof(string)
 	};
 
-	public static void Validate(IServiceCollection services, string? contentRootPath = null)
+	public static void ValidateScopeGetRequiredService(this IServiceCollection services, string? contentRootPath = null)
 	{
 		var startDirectory = string.IsNullOrWhiteSpace(contentRootPath)
 			? Directory.GetCurrentDirectory()

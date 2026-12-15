@@ -41,18 +41,18 @@ function activate(context) {
 			const picked = await vscode.window.showQuickPick(
 				[
 					{
-						label: 'Controllers / Views',
-						description: 'AddControllersWithViews() + Views/Shared/_Layout.cshtml',
-						value: /** @type {'Views'} */ ('Views')
+						label: 'Razor Pages',
+						description: 'AddRazorPages() + Pages (_Layout, _ViewStart, _ViewImports)',
+						value: /** @type {'Pages'} */ ('Pages')
 					},
 					{
-						label: 'Razor Pages',
-						description: 'AddRazorPages() + Pages/Shared/_Layout.cshtml',
-						value: /** @type {'Pages'} */ ('Pages')
+						label: 'Controllers / Views',
+						description: 'AddControllersWithViews() + Views (_Layout, _ViewStart, _ViewImports)',
+						value: /** @type {'Views'} */ ('Views')
 					}
 				],
 				{
-					placeHolder: 'No _Layout.cshtml found. Is this project using Controllers/Views or Razor Pages? (Esc to skip)'
+					placeHolder: 'No _Layout.cshtml found. Is this project using Razor Pages or Controllers/Views? (Esc to skip)'
 				}
 			);
 			createLayoutIn = picked ? picked.value : null;
@@ -69,6 +69,8 @@ function activate(context) {
 			result.addedPackages.length === 0 &&
 			result.programCsStatus === 'unchanged' &&
 			result.layoutStatus === 'unchanged' &&
+			result.viewStartStatus === 'unchanged' &&
+			result.viewImportsStatus === 'unchanged' &&
 			result.appSettingsStatus === 'unchanged' &&
 			result.launchSettingsStatus === 'unchanged'
 		) {
@@ -99,6 +101,12 @@ function activate(context) {
 		}
 		if (result.layoutStatus !== 'unchanged') {
 			parts.push(`_Layout.cshtml ${result.layoutStatus}`);
+		}
+		if (result.viewStartStatus !== 'unchanged') {
+			parts.push(`_ViewStart.cshtml ${result.viewStartStatus}`);
+		}
+		if (result.viewImportsStatus !== 'unchanged') {
+			parts.push(`_ViewImports.cshtml ${result.viewImportsStatus}`);
 		}
 		if (result.launchSettingsStatus !== 'unchanged') {
 			parts.push(`launchSettings.json ${result.launchSettingsStatus}`);

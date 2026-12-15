@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 public sealed class ConfigurationValidationHostedService(
 	ILogger<ConfigurationValidationHostedService> logger,
 	IHostEnvironment environment,
@@ -37,13 +35,13 @@ public sealed class ConfigurationValidationHostedService(
 	public Task StartAsync(CancellationToken cancellationToken)
 	{
 		ValidateConfigurationKeys(cancellationToken);
-		StaticMethods.OnHotReloadApplied += HandleHotReloadApplied;
+		OnHotReloadApplied += HandleHotReloadApplied;
 		return Task.CompletedTask;
 	}
 
 	public Task StopAsync(CancellationToken cancellationToken)
 	{
-		StaticMethods.OnHotReloadApplied -= HandleHotReloadApplied;
+		OnHotReloadApplied -= HandleHotReloadApplied;
 		lock(_hotReloadLock)
 		{
 			_isStopped = true;
@@ -58,7 +56,7 @@ public sealed class ConfigurationValidationHostedService(
 	{
 		if(Configuration_GetString("RerunValidatorsOnHotReload", configuration, "false") != "true")
 		{
-			StaticMethods.ClearValidationError(nameof(ConfigurationValidationHostedService));
+			ClearValidationError(nameof(ConfigurationValidationHostedService));
 			return;
 		}
 
@@ -83,7 +81,7 @@ public sealed class ConfigurationValidationHostedService(
 				// Debounce rapid saves and let hot reload finish applying.
 				await Task.Delay(250, token);
 				ValidateConfigurationKeys(token);
-				StaticMethods.ClearValidationError(nameof(ConfigurationValidationHostedService));
+				ClearValidationError(nameof(ConfigurationValidationHostedService));
 			}
 			catch(OperationCanceledException)
 			{
@@ -93,7 +91,7 @@ public sealed class ConfigurationValidationHostedService(
 			{
 				const string title = "CONFIGURATION VALIDATION FAILED (Hot Reload)";
 				WriteHotReloadErrorBanner(title, ex.Message);
-				StaticMethods.ReportValidationError(nameof(ConfigurationValidationHostedService), title, ex.Message);
+				ReportValidationError(nameof(ConfigurationValidationHostedService), title, ex.Message);
 			}
 		}, token);
 	}
@@ -118,12 +116,12 @@ public sealed class ConfigurationValidationHostedService(
 	{
 		cancellationToken.ThrowIfCancellationRequested();
 
-		var assemblyName = Environment_GetProjectName();
+		var assemblyName = environment.ApplicationName;
 
 		if(string.IsNullOrWhiteSpace(assemblyName))
 		{
 			throw new InvalidOperationException(
-			"Environment_GetAssemblyName() returned an empty assembly name.");
+			"IHostEnvironment.ApplicationName returned an empty assembly name.");
 		}
 
 		// Search upwards until a directory containing a .csproj is found.

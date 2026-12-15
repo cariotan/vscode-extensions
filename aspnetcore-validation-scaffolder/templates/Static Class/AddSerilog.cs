@@ -1,18 +1,15 @@
-using System.Diagnostics;
-using System.Reflection;
-using Serilog;
 using Serilog.Filters;
 using Serilog.Events;
 
 static partial class StaticMethods
 {
-	public static void SetupServices_AddSerilog(WebApplicationBuilder builder)
+	public static void AddSerilog(this WebApplicationBuilder builder)
 	{
 		#if DEBUG
 		string folder = $"""{builder.Environment.ContentRootPath}/.logs""";
 		#else
 		var logFolder = Configuration_GetString("LogFolder", builder.Configuration);
-		string folder = $"""{logFolder}/{Environment_GetAssemblyName()}Logs""";
+		string folder = $"""{logFolder}/{builder.Environment.ApplicationName}Logs""";
 		#endif
 
 		string cyan = "\x1b[36m";
@@ -70,12 +67,12 @@ static partial class StaticMethods
 	}
 
 	[DebuggerStepThrough]
-	private static bool ExcludeMainLogSources(Serilog.Events.LogEvent x) =>
+	private static bool ExcludeMainLogSources(LogEvent x) =>
 		Matching.FromSource("Microsoft")(x) ||
 		Matching.FromSource("System")(x);
 
 	[DebuggerStepThrough]
-	private static bool IncludeMicrosoftAndSystemLogs(Serilog.Events.LogEvent evt) =>
+	private static bool IncludeMicrosoftAndSystemLogs(LogEvent evt) =>
 		(Matching.FromSource("Microsoft")(evt) || Matching.FromSource("System")(evt)) &&
 		!Matching.FromSource("Microsoft.EntityFrameworkCore.Database.Command")(evt);
 }
