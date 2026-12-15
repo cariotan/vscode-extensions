@@ -3,6 +3,11 @@ const cp = require('child_process')
 const path = require('path')
 const fs = require('fs')
 
+const MODE_TITLES = {
+	filesAndSymbols: '🔵 Search: Files & Symbols',
+	text: '🟠 Search: Text'
+}
+
 const SYMBOL_KIND_MAP = {
 	[vscode.SymbolKind.File]: { name: 'File', icon: 'symbol-file' },
 	[vscode.SymbolKind.Module]: { name: 'Module', icon: 'symbol-module' },
@@ -504,7 +509,7 @@ function activate(context)
 		}
 
 		const quickPick = vscode.window.createQuickPick()
-		quickPick.title = 'Search: Files & Symbols'
+		quickPick.title = MODE_TITLES.filesAndSymbols
 		quickPick.placeholder = 'Type to search files and symbols, ? for text, > for commands, or / for new file...'
 		quickPick.matchOnDescription = true
 		quickPick.matchOnDetail = true
@@ -649,7 +654,7 @@ function activate(context)
 			// --- ? Text Search Mode (supports ?query or query?) ---
 			if(trimmedValue.startsWith('?') || trimmedValue.endsWith('?'))
 			{
-				quickPick.title = 'Search: Text'
+				quickPick.title = MODE_TITLES.text
 				const searchQuery = trimmedValue.replace(/^\?+|\?+$/g, '').trim()
 				const folders = vscode.workspace.workspaceFolders
 
@@ -795,7 +800,7 @@ function activate(context)
 			}
 
 			// 1. Process files immediately
-			quickPick.title = 'Search: Files & Symbols'
+			quickPick.title = MODE_TITLES.filesAndSymbols
 			const { terms, rawQueryWithoutSpaces, activeFileItems } = updateFileResults(value)
 
 			// 2. Fetch and apply the same scoring logic to symbols (debounced)
