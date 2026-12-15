@@ -55,6 +55,48 @@ function activate(context) {
 	cshtmlWatcher.onDidChange(handleCshtmlUpsert);
 	cshtmlWatcher.onDidDelete(handleDelete);
 
+	// FileSystemWatcher does not reliably emit per-child events when a folder is moved/renamed/deleted
+	const renameListener = vscode.workspace.onDidRenameFiles(async (e) => {
+		for (const { oldUri, newUri } of e.files) {
+			if (oldUri && oldUri.scheme === 'file') {
+				index.removePathPrefix(oldUri.fsPath);
+			}
+			if (!newUri || newUri.scheme !== 'file' || isExcludedPath(newUri.fsPath)) {
+				continue;
+			}
+			try {
+				const stat = await fs.promises.stat(newUri.fsPath);
+				if (stat.isDirectory()) {
+					const [csUris, cshtmlUris] = await Promise.all([
+						vscode.workspace.findFiles(new vscode.RelativePattern(newUri, '**/*.cs'), EXCLUDE_GLOB),
+						vscode.workspace.findFiles(new vscode.RelativePattern(newUri, '**/*.cshtml'), EXCLUDE_GLOB)
+					]);
+					for (const uri of cshtmlUris) {
+						handleCshtmlUpsert(uri);
+					}
+					await Promise.all(csUris.map(handleCsUpsert));
+				} else {
+					const ext = path.extname(newUri.fsPath).toLowerCase();
+					if (ext === '.cs') {
+						await handleCsUpsert(newUri);
+					} else if (ext === '.cshtml') {
+						handleCshtmlUpsert(newUri);
+					}
+				}
+			} catch {
+				// Path may have been removed mid-rename
+			}
+		}
+	});
+
+	const deleteListener = vscode.workspace.onDidDeleteFiles((e) => {
+		for (const uri of e.files) {
+			if (uri && uri.scheme === 'file') {
+				index.removePathPrefix(uri.fsPath);
+			}
+		}
+	});
+
 	// Also refresh immediately when a document is saved in VS Code
 	const saveListener = vscode.workspace.onDidSaveTextDocument((doc) => {
 		if (doc.uri.scheme !== 'file' || isExcludedPath(doc.uri.fsPath)) {
@@ -155,7 +197,11 @@ function activate(context) {
 		}
 
 		await ensureReadyAndFresh(document);
-		const targets = resolveTargets(ctx, filePath, text, offset, index);
+		let targets = resolveTargets(ctx, filePath, text, offset, index);
+		if (targets.length === 0 && (ctx.kind === 'page' || ctx.kind === 'view')) {
+			await refreshCshtmlIndex(index);
+			targets = resolveTargets(ctx, filePath, text, offset, index);
+		}
 
 		if (targets.length === 0) {
 			if (showStatusMessages) {
@@ -234,7 +280,14 @@ function activate(context) {
 					return undefined;
 				}
 
-				const targets = resolveTargets(ctx, filePath, text, offset, index);
+				let targets = resolveTargets(ctx, filePath, text, offset, index);
+				if (targets.length === 0 && (ctx.kind === 'page' || ctx.kind === 'view')) {
+					await refreshCshtmlIndex(index);
+					if (token.isCancellationRequested) {
+						return undefined;
+					}
+					targets = resolveTargets(ctx, filePath, text, offset, index);
+				}
 				if (targets.length === 0) {
 					return undefined;
 				}
@@ -268,6 +321,8 @@ function activate(context) {
 	context.subscriptions.push(
 		csWatcher,
 		cshtmlWatcher,
+		renameListener,
+		deleteListener,
 		saveListener,
 		selectionListener,
 		activeEditorListener,
@@ -308,6 +363,16 @@ async function buildFullIndex(index) {
 				}
 			})
 		);
+	}
+}
+
+async function refreshCshtmlIndex(index) {
+	const cshtmlUris = await vscode.workspace.findFiles('**/*.cshtml', EXCLUDE_GLOB);
+	index.clearViewsAndPages();
+	for (const uri of cshtmlUris) {
+		if (!isExcludedPath(uri.fsPath)) {
+			index.indexViewFile(uri.fsPath);
+		}
 	}
 }
 

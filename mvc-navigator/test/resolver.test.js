@@ -486,3 +486,23 @@ test('end-to-end against real AspNetCore.Grace workspace files', (t) => {
 	const labels = redirTargets.map((t) => t.label);
 	assert.deepEqual(labels, ['[V1] HomeController.Index', '[V2] HomeController.Index', '[V3] HomeController.Index']);
 });
+
+test('MvcIndex.removePathPrefix and clearViewsAndPages handle folder moves without touching siblings', () => {
+	const index = new MvcIndex();
+	index.indexViewFile('/app/Pages/Index.cshtml');
+	index.indexViewFile('/app/Account/Login.cshtml');
+	index.indexViewFile('/app/AccountExtra/Other.cshtml');
+	index.indexCSharpFile('/app/Account/LoginModel.cs', 'public class LoginModel : PageModel { public void OnGet() {} }');
+
+	index.removePathPrefix('/app/Account');
+	assert.equal(index.getAllPageModels().length, 0);
+	const remainingViews = index.getAllViews().map((v) => v.filePath).sort();
+	assert.deepEqual(remainingViews, ['/app/AccountExtra/Other.cshtml', '/app/Pages/Index.cshtml']);
+
+	index.indexViewFile('/app/Pages/Account/Login.cshtml');
+	assert.equal(index.getAllPages().length, 2);
+
+	index.clearViewsAndPages();
+	assert.equal(index.getAllViews().length, 0);
+	assert.equal(index.getAllPages().length, 0);
+});

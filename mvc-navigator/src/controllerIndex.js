@@ -759,6 +759,27 @@ class MvcIndex {
 		this.pagesByFile.delete(key);
 	}
 
+	/**
+	 * Removes a file or all indexed files under a directory prefix (for folder moves/renames/deletes).
+	 * @param {string} targetPath
+	 */
+	removePathPrefix(targetPath) {
+		const key = normalizePathKey(targetPath);
+		const dirPrefix = key.endsWith('/') ? key : `${key}/`;
+		for (const map of [this.controllersByFile, this.pageModelsByFile, this.viewsByFile, this.pagesByFile]) {
+			for (const entryKey of Array.from(map.keys())) {
+				if (entryKey === key || entryKey.startsWith(dirPrefix)) {
+					map.delete(entryKey);
+				}
+			}
+		}
+	}
+
+	clearViewsAndPages() {
+		this.viewsByFile.clear();
+		this.pagesByFile.clear();
+	}
+
 	clear() {
 		this.controllersByFile.clear();
 		this.pageModelsByFile.clear();
