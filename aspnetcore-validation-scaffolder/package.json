@@ -2,7 +2,7 @@
  "name": "aspnetcore-validation-scaffolder",
  "displayName": "ASP.NET Core Validation Scaffolder",
  "description": "Scaffolds Services/Validation classes, helper files, client scripts, and minimal Program.cs wiring into Microsoft.NET.Sdk.Web projects.",
- "version": "1.0.26",
+ "version": "1.0.27",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
