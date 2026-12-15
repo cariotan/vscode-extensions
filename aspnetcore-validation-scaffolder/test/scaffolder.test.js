@@ -148,6 +148,10 @@ test('patchLayoutCshtmlContent creates minimal _Layout.cshtml when missing and i
 	assert.equal(created.changed, true);
 	assert.match(created.content, /^@inject IWebHostEnvironment Environment/);
 	assert.match(created.content, /<!DOCTYPE html>/);
+	assert.match(created.content, /<html lang='en'>/);
+	assert.match(created.content, /<meta charset='utf-8' \/>/);
+	assert.match(created.content, /<meta name='viewport' content='width=device-width, initial-scale=1\.0' \/>/);
+	assert.doesNotMatch(created.content, /<[a-zA-Z][^>]*="/);
 	assert.match(created.content, /@RenderBody\(\)/);
 	assert.match(created.content, /<script src='~\/js\/custom-hotreload\.js' asp-append-version='true'><\/script>/);
 	assert.match(created.content, /<script src='~\/js\/strict-ids\.js' asp-append-version='true'><\/script>/);

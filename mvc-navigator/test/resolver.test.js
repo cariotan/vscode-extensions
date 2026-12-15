@@ -349,6 +349,60 @@ public class EditModel : PageModel
 	assert.match(targets8[0].filePath, /Pages[\\/]Shared[\\/]_StatusMessage\.cshtml$/i);
 });
 
+test('resolves single-quoted asp-page-handler across standard pages, custom root dirs, partials, and partial PageModels', () => {
+	const index = new MvcIndex();
+
+	// 1. Custom root directory outside Pages/ (e.g. Features/Records/Index.cshtml + Index.cshtml.cs)
+	const featurePagePath = 'c:/repo/Features/Records/Index.cshtml';
+	const featureModelCode = `
+public partial class IndexModel
+{
+	public async Task<IActionResult> OnPostAddRecordAsync() => RedirectToPage();
+}
+`;
+	index.indexViewFile(featurePagePath);
+	index.indexCSharpFile('c:/repo/Features/Records/Index.cshtml.cs', featureModelCode);
+
+	const btnHtml = `<button type='submit' asp-page-handler='AddRecord'>Add</button>`;
+	const btnCtx = parseCursorContext(btnHtml, offsetInside(btnHtml, 'AddRecord'), featurePagePath);
+	assert.ok(btnCtx);
+	assert.equal(btnCtx.kind, 'page');
+	assert.equal(btnCtx.handlerName, 'AddRecord');
+	assert.equal(btnCtx.httpMethodHint, 'POST');
+
+	const btnTargets = resolveTargets(btnCtx, featurePagePath, btnHtml, 0, index);
+	assert.equal(btnTargets.length, 1);
+	assert.equal(btnTargets[0].label, 'IndexModel.OnPostAddRecordAsync');
+	assert.equal(btnTargets[0].detail, '[POST] Handler');
+	assert.match(btnTargets[0].filePath, /Features[\\/]Records[\\/]Index\.cshtml\.cs$/i);
+
+	// 2. Partial view under Pages/Records/_AddRecordForm.cshtml using @model
+	const pagesIndexPath = 'c:/repo/Pages/Records/Index.cshtml';
+	const pagesPartialPath = 'c:/repo/Pages/Records/_AddRecordForm.cshtml';
+	const recordsModelCode = `
+public class RecordsModel : PageModel
+{
+	public IActionResult OnPostAddRecord() => Page();
+}
+`;
+	index.indexViewFile(pagesIndexPath);
+	index.indexViewFile(pagesPartialPath);
+	index.indexCSharpFile('c:/repo/Pages/Records/Index.cshtml.cs', recordsModelCode);
+
+	const partialWithModelHtml = `@model MyApp.Pages.Records.RecordsModel\n<form asp-page-handler='AddRecord'></form>`;
+	const partialCtx1 = parseCursorContext(partialWithModelHtml, offsetInside(partialWithModelHtml, 'AddRecord'), pagesPartialPath);
+	const partialTargets1 = resolveTargets(partialCtx1, pagesPartialPath, partialWithModelHtml, 0, index);
+	assert.equal(partialTargets1.length, 1);
+	assert.equal(partialTargets1[0].label, 'RecordsModel.OnPostAddRecord');
+
+	// 3. Partial view under Pages/Records/_AddRecordForm.cshtml without @model -> same-directory PageModel fallback
+	const partialNoModelHtml = `<form asp-page-handler='AddRecord'></form>`;
+	const partialCtx2 = parseCursorContext(partialNoModelHtml, offsetInside(partialNoModelHtml, 'AddRecord'), pagesPartialPath);
+	const partialTargets2 = resolveTargets(partialCtx2, pagesPartialPath, partialNoModelHtml, 0, index);
+	assert.equal(partialTargets2.length, 1);
+	assert.equal(partialTargets2[0].label, 'RecordsModel.OnPostAddRecord');
+});
+
 test('end-to-end against real AspNetCore.Grace workspace files', (t) => {
 	const repoRoot = path.resolve(__dirname, '..', '..');
 	const v2HomeViewPath = path.join(repoRoot, 'Areas', 'V2', 'Views', 'Home', 'Index.cshtml');

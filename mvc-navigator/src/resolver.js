@@ -200,12 +200,7 @@ function toViewTarget(viewInfo) {
 // Razor Pages Resolution: asp-page / asp-page-handler / RedirectToPage / Url.Page
 // ---------------------------------------------------------------------------
 
-function resolvePageTargets(ctx, currentFilePath, _currentFileText, _cursorOffset, index) {
-	const allPages = index.getAllPages();
-	if (allPages.length === 0) {
-		return [];
-	}
-
+function resolvePageTargets(ctx, currentFilePath, currentFileText, _cursorOffset, index) {
 	const normalizedCurrent = (currentFilePath || '').replace(/\\/g, '/');
 	const currentPageFilePath = normalizedCurrent.toLowerCase().endsWith('.cshtml.cs')
 		? currentFilePath.slice(0, -3)
@@ -216,14 +211,15 @@ function resolvePageTargets(ctx, currentFilePath, _currentFileText, _cursorOffse
 	const currentPageDir = currentPageRoute ? path.posix.dirname(currentPageRoute) : null;
 
 	const rawPageName = (ctx.pageName || '').trim().replace(/\\/g, '/');
+	const targetHandlerLower = (ctx.handlerName || '').trim().toLowerCase();
+	const allPages = index.getAllPages();
 	const candidateRoutes = [];
 
 	if (!rawPageName) {
-		// Handler-only reference (e.g. asp-page-handler="Delete" or RedirectToPage(null, "Delete"))
-		if (!currentPageRoute) {
-			return [];
+		// Handler-only reference (e.g. asp-page-handler="AddRecord" or RedirectToPage(null, "AddRecord"))
+		if (currentPageRoute) {
+			candidateRoutes.push(currentPageRoute);
 		}
-		candidateRoutes.push(currentPageRoute);
 	} else if (rawPageName.startsWith('/')) {
 		candidateRoutes.push(normalizePageRoute(rawPageName));
 	} else {
@@ -243,25 +239,39 @@ function resolvePageTargets(ctx, currentFilePath, _currentFileText, _cursorOffse
 	}
 
 	let matchedPages = [];
-	for (const candidate of candidateRoutes) {
-		const candLower = candidate.toLowerCase();
-		const routeMatches = allPages.filter((p) => matchesPageRoute(p.pageRoute.toLowerCase(), candLower));
-		if (routeMatches.length === 0) {
-			continue;
-		}
+	if (allPages.length > 0) {
+		for (const candidate of candidateRoutes) {
+			const candLower = candidate.toLowerCase();
+			const routeMatches = allPages.filter((p) => matchesPageRoute(p.pageRoute.toLowerCase(), candLower));
+			if (routeMatches.length === 0) {
+				continue;
+			}
 
-		const filtered = filterPagesByArea(routeMatches, ctx.area, implicitArea);
-		if (filtered.length > 0) {
-			matchedPages = filtered;
-			break;
+			const filtered = filterPagesByArea(routeMatches, ctx.area, implicitArea);
+			if (filtered.length > 0) {
+				matchedPages = filtered;
+				break;
+			}
 		}
 	}
 
 	if (matchedPages.length === 0) {
+		// Fallback for handler-only references when the .cshtml file is outside Pages/,
+		// is a partial view (e.g. Pages/Records/_Form.cshtml), or uses @model to point to a PageModel.
+		if (!rawPageName && targetHandlerLower) {
+			return resolveFallbackPageHandlerTargets(
+				currentFilePath,
+				currentPageFilePath,
+				currentFileText,
+				implicitArea,
+				targetHandlerLower,
+				ctx.httpMethodHint,
+				index
+			);
+		}
 		return [];
 	}
 
-	const targetHandlerLower = (ctx.handlerName || '').trim().toLowerCase();
 	const results = [];
 
 	for (const pageInfo of matchedPages) {
@@ -270,7 +280,10 @@ function resolvePageTargets(ctx, currentFilePath, _currentFileText, _cursorOffse
 			continue;
 		}
 
-		const pageModels = index.getPageModelsForPage(pageInfo.filePath);
+		let pageModels = index.getPageModelsForPage(pageInfo.filePath);
+		if (pageModels.length === 0 && !rawPageName) {
+			pageModels = findPageModelsByModelDirective(currentFileText, currentFilePath, index);
+		}
 		const matchedHandlers = [];
 		for (const pm of pageModels) {
 			for (const h of pm.handlers) {
@@ -294,6 +307,82 @@ function resolvePageTargets(ctx, currentFilePath, _currentFileText, _cursorOffse
 
 	results.sort((a, b) => a.label.localeCompare(b.label) || a.line - b.line);
 	return results;
+}
+
+function resolveFallbackPageHandlerTargets(
+	currentFilePath,
+	currentPageFilePath,
+	currentFileText,
+	implicitArea,
+	targetHandlerLower,
+	httpMethodHint,
+	index
+) {
+	const pseudoPageInfo = { area: implicitArea || '' };
+
+	// 1. Direct sibling .cshtml.cs (e.g. custom Razor Pages RootDirectory outside Pages/)
+	let candidateModels = index.getPageModelsForPage(currentPageFilePath);
+
+	// 2. @model Directive in the current .cshtml (e.g. partial view or PageModel in a separate .cs file)
+	if (candidateModels.length === 0) {
+		candidateModels = findPageModelsByModelDirective(currentFileText, currentFilePath, index);
+	}
+
+	// 3. Same-directory PageModels that define the requested handler (e.g. partial inside a page folder)
+	let allowModelFallback = candidateModels.length > 0;
+	if (candidateModels.length === 0 && currentFilePath) {
+		const currentDirKey = normalizePathKey(path.dirname(currentFilePath));
+		candidateModels = index
+			.getAllPageModels()
+			.filter(
+				(pm) =>
+					normalizePathKey(pm.dirPath) === currentDirKey &&
+					pm.handlers.some((h) => h.handlerName.toLowerCase() === targetHandlerLower)
+			);
+	}
+
+	const matchedHandlers = [];
+	for (const pm of candidateModels) {
+		for (const h of pm.handlers) {
+			if (h.handlerName.toLowerCase() === targetHandlerLower) {
+				matchedHandlers.push({ pm, h });
+			}
+		}
+	}
+
+	const results = [];
+	if (matchedHandlers.length > 0) {
+		const ranked = filterPageHandlersByHttpVerbHint(matchedHandlers, httpMethodHint);
+		for (const { pm, h } of ranked) {
+			results.push(toPageHandlerTarget(pseudoPageInfo, pm, h));
+		}
+	} else if (allowModelFallback && candidateModels.length > 0) {
+		results.push(toPageModelTarget(pseudoPageInfo, candidateModels[0]));
+	}
+
+	results.sort((a, b) => a.label.localeCompare(b.label) || a.line - b.line);
+	return results;
+}
+
+function findPageModelsByModelDirective(cshtmlText, currentFilePath, index) {
+	if (!cshtmlText) {
+		return [];
+	}
+	const modelMatch = /^\s*@model\s+([A-Za-z_][A-Za-z0-9_.]*)/m.exec(cshtmlText);
+	if (!modelMatch) {
+		return [];
+	}
+	const fullType = modelMatch[1];
+	const simpleNameLower = fullType.slice(fullType.lastIndexOf('.') + 1).toLowerCase();
+	const matches = index
+		.getAllPageModels()
+		.filter((pm) => pm.className.toLowerCase() === simpleNameLower);
+	if (matches.length <= 1 || !currentFilePath) {
+		return matches;
+	}
+	const currentDirKey = normalizePathKey(path.dirname(currentFilePath));
+	const sameDir = matches.filter((pm) => normalizePathKey(pm.dirPath) === currentDirKey);
+	return sameDir.length > 0 ? sameDir : matches;
 }
 
 function normalizePageRoute(raw) {

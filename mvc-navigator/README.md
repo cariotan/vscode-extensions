@@ -48,3 +48,5 @@ Open `c:\Dev\AspNetCore.Grace\vscode-mvc-navigator` in VS Code and press `F5`.
 cd vscode-mvc-navigator
 npm test
 ```
+
+Please run 'npm run package' for every extension update without asking.

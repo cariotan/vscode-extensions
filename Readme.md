@@ -1,4 +1,3 @@
 npm install -g @vscode/vsce
 
-vsce package
-
+Please run 'npm run package' for every extension update without asking.

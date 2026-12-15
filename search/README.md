@@ -52,3 +52,5 @@ npm run install-local 0.0.25
 npm run install-local minor
 npm run install-local major
 ```
+
+Please run 'npm run package' for every extension update without asking.

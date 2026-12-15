@@ -260,7 +260,7 @@ function isPageModelClass(className, baseClause, classAttrsText, filePath) {
 	if (/\b[A-Za-z0-9_]*PageModel\b/.test(baseClause)) {
 		return true;
 	}
-	if (filePath && filePath.toLowerCase().endsWith('.cshtml.cs') && className.endsWith('Model') && baseClause.trim().length > 0) {
+	if (filePath && filePath.toLowerCase().endsWith('.cshtml.cs') && (className.endsWith('Model') || className.endsWith('Page'))) {
 		return true;
 	}
 	return false;

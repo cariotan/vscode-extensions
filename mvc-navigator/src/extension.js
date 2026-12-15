@@ -71,6 +71,16 @@ function activate(context) {
 	// Refresh open dirty .cs documents on demand before resolving
 	const ensureReadyAndFresh = async (document) => {
 		await initialIndexPromise;
+		for (const openDoc of vscode.workspace.textDocuments) {
+			if (
+				openDoc.isDirty &&
+				openDoc.uri.scheme === 'file' &&
+				!isExcludedPath(openDoc.uri.fsPath) &&
+				path.extname(openDoc.uri.fsPath).toLowerCase() === '.cs'
+			) {
+				index.indexCSharpFile(openDoc.uri.fsPath, openDoc.getText());
+			}
+		}
 		if (document && document.uri.scheme === 'file' && path.extname(document.uri.fsPath).toLowerCase() === '.cs') {
 			index.indexCSharpFile(document.uri.fsPath, document.getText());
 		}
