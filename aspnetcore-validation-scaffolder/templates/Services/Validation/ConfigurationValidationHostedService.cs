@@ -3,14 +3,14 @@ public sealed class ConfigurationValidationHostedService(
 	IHostEnvironment environment,
 	IConfiguration configuration) : IHostedService
 {
-	// Matches configuration calls like Configuration_GetString("Key", ...).
+	// Matches configuration calls like .GetStringOrThrow("Key").
 	private static readonly Regex ConfigurationGetValueRegex = new(
-		@"Configuration_GetString\s*\(\s*""([^""]+)""\s*,\s*(?:[a-zA-Z_][\w]*\s*\.\s*)*(?i:configuration)\s*\)",
+		@"\.GetStringOrThrow\s*\(\s*""([^""]+)""\s*\)",
 		RegexOptions.Compiled);
 
-	// Matches configuration calls like Configuration_GetSection<T>("Key", ...).
+	// Matches configuration calls like .GetSectionOrThrow<T>("Key").
 	private static readonly Regex ConfigurationGetSectionHelperRegex = new(
-		@"Configuration_GetSection\s*<[^()]+>\s*\(\s*""([^""]+)""\s*,\s*(?:[a-zA-Z_][\w]*\s*\.\s*)*(?i:configuration)\s*\)",
+		@"\.GetSectionOrThrow\s*<[^()]+>\s*\(\s*""([^""]+)""\s*\)",
 		RegexOptions.Compiled);
 
 	// Matches any GetSection call, e.g., .GetSection("Key").
@@ -54,7 +54,7 @@ public sealed class ConfigurationValidationHostedService(
 
 	private void HandleHotReloadApplied()
 	{
-		if(Configuration_GetString("RerunValidatorsOnHotReload", configuration, "false") != "true")
+		if(configuration.GetStringOrThrow("RerunValidatorsOnHotReload") != "true")
 		{
 			ClearValidationError(nameof(ConfigurationValidationHostedService));
 			return;

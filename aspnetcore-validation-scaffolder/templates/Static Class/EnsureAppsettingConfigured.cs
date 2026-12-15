@@ -27,7 +27,7 @@ static partial class StaticMethods
 		{
 			try
 			{
-				Configuration_GetString(key, configuration);
+				configuration.GetStringOrThrow(key);
 			}
 			catch(Exception)
 			{
@@ -39,7 +39,7 @@ static partial class StaticMethods
 		{
 			try
 			{
-				Configuration_GetSection<T>(key, configuration);
+				configuration.GetSectionOrThrow<T>(key);
 			}
 			catch(Exception)
 			{
@@ -49,6 +49,7 @@ static partial class StaticMethods
 
 		RequireString("AllowedHosts");
 		RequireString("LogFolder");
+		RequireString("RerunValidatorsOnHotReload");
 
 		if(missingConfig.Count > 0)
 		{

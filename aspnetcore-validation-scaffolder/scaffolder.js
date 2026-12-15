@@ -19,8 +19,8 @@ const HELPER_FILES = [
 	'Static Class/LoggerExtensions.cs',
 	'Static Class/Js.cs',
 	'Static Class/UseCustomHotReload.cs',
-	'Static Class/Configuration/Configuration_GetString.cs',
-	'Static Class/Configuration/Configuration_GetSection.cs'
+	'Static Class/Configuration/GetStringOrThrow.cs',
+	'Static Class/Configuration/GetSectionOrThrow.cs'
 ];
 
 const ASSET_FILES = [

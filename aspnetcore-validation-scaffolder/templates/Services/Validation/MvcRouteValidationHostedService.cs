@@ -155,7 +155,7 @@ public sealed class MvcRouteValidationHostedService(
 
 	private void HandleHotReloadApplied()
 	{
-		if(Configuration_GetString("RerunValidatorsOnHotReload", configuration, "false") != "true")
+		if(configuration.GetStringOrThrow("RerunValidatorsOnHotReload") != "true")
 		{
 			ClearValidationError(nameof(MvcRouteValidationHostedService));
 			return;

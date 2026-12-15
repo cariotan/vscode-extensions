@@ -8,7 +8,7 @@ static partial class StaticMethods
 		#if DEBUG
 		string folder = $"""{builder.Environment.ContentRootPath}/.logs""";
 		#else
-		var logFolder = Configuration_GetString("LogFolder", builder.Configuration);
+		var logFolder = builder.Configuration.GetStringOrThrow("LogFolder");
 		string folder = $"""{logFolder}/{builder.Environment.ApplicationName}Logs""";
 		#endif
 
