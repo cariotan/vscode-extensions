@@ -506,3 +506,24 @@ test('MvcIndex.removePathPrefix and clearViewsAndPages handle folder moves witho
 	assert.equal(index.getAllViews().length, 0);
 	assert.equal(index.getAllPages().length, 0);
 });
+
+test('resolves relative RedirectToPage from standalone PageModel .cs file under Pages/', () => {
+	const index = new MvcIndex();
+	index.indexViewFile('/app/Pages/Account/Login.cshtml');
+	index.indexViewFile('/app/Pages/Account/TwoFactor.cshtml');
+	index.indexViewFile('/app/Pages/Index.cshtml');
+
+	const modelPath = '/app/Pages/Account/LoginModel.cs';
+	const modelCode = `
+public class LoginModel : PageModel
+{
+	public IActionResult OnPost() => RedirectToPage("TwoFactor");
+}
+`;
+	const offset = modelCode.indexOf('"TwoFactor"') + 3;
+	const ctx = parseCursorContext(modelCode, offset, modelPath);
+	const targets = resolveTargets(ctx, modelPath, modelCode, offset, index);
+	assert.equal(targets.length, 1);
+	assert.equal(targets[0].filePath, '/app/Pages/Account/TwoFactor.cshtml');
+	assert.equal(targets[0].label, '/Account/TwoFactor');
+});

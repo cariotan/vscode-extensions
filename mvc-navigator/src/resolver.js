@@ -208,7 +208,9 @@ function resolvePageTargets(ctx, currentFilePath, currentFileText, _cursorOffset
 	const currentPageInfo = parsePageFileInfo(currentPageFilePath);
 	const implicitArea = currentPageInfo ? currentPageInfo.area : inferAreaFromPath(currentFilePath);
 	const currentPageRoute = currentPageInfo ? currentPageInfo.pageRoute : null;
-	const currentPageDir = currentPageRoute ? path.posix.dirname(currentPageRoute) : null;
+	const currentPageDir = currentPageRoute
+		? path.posix.dirname(currentPageRoute)
+		: inferPageDirFromPath(currentFilePath);
 
 	const rawPageName = (ctx.pageName || '').trim().replace(/\\/g, '/');
 	const targetHandlerLower = (ctx.handlerName || '').trim().toLowerCase();
@@ -383,6 +385,16 @@ function findPageModelsByModelDirective(cshtmlText, currentFilePath, index) {
 	const currentDirKey = normalizePathKey(path.dirname(currentFilePath));
 	const sameDir = matches.filter((pm) => normalizePathKey(pm.dirPath) === currentDirKey);
 	return sameDir.length > 0 ? sameDir : matches;
+}
+
+function inferPageDirFromPath(filePath) {
+	const normalized = (filePath || '').replace(/\\/g, '/');
+	const match = /(?:^|\/)(?:Areas\/[^/]+\/)?Pages\/(.+)$/i.exec(normalized);
+	if (!match) {
+		return null;
+	}
+	const relDir = path.posix.dirname(match[1]);
+	return relDir === '.' ? '/' : `/${relDir}`;
 }
 
 function normalizePageRoute(raw) {
