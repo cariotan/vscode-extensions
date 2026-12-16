@@ -12,6 +12,7 @@ const VALIDATION_FILES = [
 ];
 
 const HELPER_FILES = [
+	'Filters/SelectAttribute.cs',
 	'Static Class/AddSerilog.cs',
 	'Static Class/AddValidationDuringDevelopment.cs',
 	'Static Class/EnsureAppsettingConfigured.cs',
@@ -22,6 +23,8 @@ const HELPER_FILES = [
 	'Static Class/Configuration/GetStringOrThrow.cs',
 	'Static Class/Configuration/GetSectionOrThrow.cs'
 ];
+
+const OBJECT_EDITOR_TEMPLATE_REL_PATH = 'Shared/EditorTemplates/Object.cshtml';
 
 const ASSET_FILES = [
 	'.editorconfig',
@@ -906,6 +909,9 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath, options) {
 	let viewStartStatus = 'unchanged';
 	/** @type {'created' | 'updated' | 'unchanged'} */
 	let viewImportsStatus = 'unchanged';
+	/** @type {'created' | 'unchanged'} */
+	let editorTemplateStatus = 'unchanged';
+	const objectTemplateSrc = path.join(templatesDir, OBJECT_EDITOR_TEMPLATE_REL_PATH);
 	for (const uiFolder of activeUiFolders) {
 		const viewStartPath = path.join(projectDir, uiFolder, '_ViewStart.cshtml');
 		if (!fs.existsSync(viewStartPath)) {
@@ -922,6 +928,13 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath, options) {
 			await fs.promises.mkdir(path.dirname(viewImportsPath), { recursive: true });
 			await fs.promises.writeFile(viewImportsPath, patchedViewImports.content, 'utf8');
 			viewImportsStatus = viewImportsExists ? 'updated' : 'created';
+		}
+
+		const objectTemplateDest = path.join(projectDir, uiFolder, OBJECT_EDITOR_TEMPLATE_REL_PATH);
+		if (!fs.existsSync(objectTemplateDest)) {
+			await fs.promises.mkdir(path.dirname(objectTemplateDest), { recursive: true });
+			await fs.promises.copyFile(objectTemplateSrc, objectTemplateDest);
+			editorTemplateStatus = 'created';
 		}
 	}
 
@@ -957,6 +970,7 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath, options) {
 		layoutStatus,
 		viewStartStatus,
 		viewImportsStatus,
+		editorTemplateStatus,
 		appSettingsStatus,
 		launchSettingsStatus
 	};

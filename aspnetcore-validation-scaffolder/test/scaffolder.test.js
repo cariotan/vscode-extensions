@@ -301,6 +301,7 @@ test('scaffoldProject creates missing files and is idempotent', async () => {
 		assert.equal(first.layoutUpdated, false);
 		assert.equal(first.viewStartStatus, 'unchanged');
 		assert.equal(first.viewImportsStatus, 'unchanged');
+		assert.equal(first.editorTemplateStatus, 'unchanged');
 
 		for (const rel of [...VALIDATION_FILES, ...HELPER_FILES, ...ASSET_FILES]) {
 			assert.equal(fs.existsSync(path.join(tmpDir, rel)), true, `Expected ${rel} to exist`);
@@ -359,6 +360,7 @@ test('scaffoldProject creates minimal _Layout.cshtml under Views or Pages when r
 			assert.equal(result.layoutUpdated, true);
 			assert.equal(result.viewStartStatus, 'created');
 			assert.equal(result.viewImportsStatus, 'created');
+			assert.equal(result.editorTemplateStatus, 'created');
 			assert.equal(hasLayoutFile(tmpDir), true);
 
 			const expectedPath = path.join(tmpDir, folder, 'Shared', '_Layout.cshtml');
@@ -377,6 +379,11 @@ test('scaffoldProject creates minimal _Layout.cshtml under Views or Pages when r
 			const viewImportsContent = await fs.promises.readFile(viewImportsPath, 'utf8');
 			assert.equal(viewImportsContent, '@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers');
 
+			const objectTemplatePath = path.join(tmpDir, folder, 'Shared', 'EditorTemplates', 'Object.cshtml');
+			assert.equal(fs.existsSync(objectTemplatePath), true);
+			const objectTemplateContent = await fs.promises.readFile(objectTemplatePath, 'utf8');
+			assert.match(objectTemplateContent, /OfType<SelectAttribute>\(\)/);
+
 			const programContent = await fs.promises.readFile(path.join(tmpDir, 'Program.cs'), 'utf8');
 			const expectedCall = folder === 'Pages' ? 'builder.Services.AddRazorPages();' : 'builder.Services.AddControllersWithViews();';
 			const expectedMap = folder === 'Pages' ? 'app.MapRazorPages();' : 'app.MapDefaultControllerRoute();';
@@ -394,6 +401,7 @@ test('scaffoldProject creates minimal _Layout.cshtml under Views or Pages when r
 			assert.equal(second.layoutUpdated, false);
 			assert.equal(second.viewStartStatus, 'unchanged');
 			assert.equal(second.viewImportsStatus, 'unchanged');
+			assert.equal(second.editorTemplateStatus, 'unchanged');
 		} finally {
 			await fs.promises.rm(tmpDir, { recursive: true, force: true });
 		}

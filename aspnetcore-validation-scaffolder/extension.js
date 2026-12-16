@@ -74,6 +74,7 @@ function activate(context) {
 			result.layoutStatus === 'unchanged' &&
 			result.viewStartStatus === 'unchanged' &&
 			result.viewImportsStatus === 'unchanged' &&
+			result.editorTemplateStatus === 'unchanged' &&
 			result.appSettingsStatus === 'unchanged' &&
 			result.launchSettingsStatus === 'unchanged'
 		) {
@@ -113,6 +114,9 @@ function activate(context) {
 		}
 		if (result.viewImportsStatus !== 'unchanged') {
 			parts.push(`_ViewImports.cshtml ${result.viewImportsStatus}`);
+		}
+		if (result.editorTemplateStatus !== 'unchanged') {
+			parts.push(`EditorTemplates/Object.cshtml ${result.editorTemplateStatus}`);
 		}
 		if (result.launchSettingsStatus !== 'unchanged') {
 			parts.push(`launchSettings.json ${result.launchSettingsStatus}`);

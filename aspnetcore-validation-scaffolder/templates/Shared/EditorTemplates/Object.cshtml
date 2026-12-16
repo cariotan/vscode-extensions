@@ -1,0 +1,71 @@
+@using System.Collections
+@using Microsoft.AspNetCore.Mvc.ModelBinding.Metadata
+@using Microsoft.AspNetCore.Mvc.Rendering
+
+@foreach(var prop in ViewData.ModelExplorer.Properties.Where(p => p.Metadata.ShowForEdit && !p.Metadata.IsComplexType))
+{
+	if(prop.Metadata.HideSurroundingHtml)
+	{
+		@Html.Editor(prop.Metadata.PropertyName)
+		continue;
+	}
+
+	var dropdownAttr = (prop.Metadata as DefaultModelMetadata)?
+		.Attributes
+		.PropertyAttributes?
+		.OfType<SelectAttribute>()
+		.FirstOrDefault();
+
+	<div class='form-group'>
+		@Html.Label(prop.Metadata.PropertyName)
+		@if(dropdownAttr is not null)
+		{
+			var optionsModel = ViewData.ModelExplorer.Container?
+				.GetExplorerForProperty(dropdownAttr.ParentPropertyName)?
+				.Model;
+
+			IEnumerable<SelectListItem> items = optionsModel switch
+			{
+				IEnumerable<SelectListItem> selectList => selectList,
+				IReadOnlyDictionary<string, string> readOnlyDict => readOnlyDict
+					.Select(kvp => new SelectListItem
+					{
+						Value = kvp.Key,
+						Text = kvp.Value
+					}),
+				IDictionary dictionary => FromDictionary(dictionary),
+				IEnumerable<string> stringList => stringList
+					.Select(s => new SelectListItem { Value = s, Text = s }),
+				IList list => list.Cast<object?>()
+					.Select(item =>
+					{
+						var value = item?.ToString() ?? "";
+						return new SelectListItem { Value = value, Text = value };
+					}),
+				_ => []
+			};
+
+			@Html.DropDownList(prop.Metadata.PropertyName, items, dropdownAttr.OptionLabel)
+		}
+		else
+		{
+			@Html.Editor(prop.Metadata.PropertyName)
+		}
+		@Html.ValidationMessage(prop.Metadata.PropertyName)
+	</div>
+}
+
+@functions
+{
+	private static IEnumerable<SelectListItem> FromDictionary(IDictionary dictionary)
+	{
+		foreach(DictionaryEntry entry in dictionary)
+		{
+			yield return new SelectListItem
+			{
+				Value = entry.Key?.ToString() ?? "",
+				Text = entry.Value?.ToString() ?? ""
+			};
+		}
+	}
+}
