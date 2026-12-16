@@ -39,6 +39,10 @@ function activate(context)
 	const shellExecutionIds = new WeakMap();
 	/** @type {WeakMap<object, string>} */
 	const taskExecutionIds = new WeakMap();
+	/** @type {Map<string, number>} */
+	const probeMissCounts = new Map();
+	const PROBE_TIMEOUT_MS = 1000;
+	const PROBE_MISS_THRESHOLD = 2;
 
 	function getConfig()
 	{
@@ -153,8 +157,10 @@ function activate(context)
 			return;
 		}
 
-		const hasUnready = candidateSessions.some((s) => s.readyUrls.length === 0);
-		const delayMs = hasUnready ? 500 : 2500;
+		const hasUnreadyOrRetrying = candidateSessions.some(
+			(s) => s.readyUrls.length === 0 || (probeMissCounts.get(s.id) || 0) > 0
+		);
+		const delayMs = hasUnreadyOrRetrying ? 500 : 2500;
 		probeTimer = setTimeout(() =>
 		{
 			probeTimer = null;
@@ -173,8 +179,18 @@ function activate(context)
 		const candidateSessions = sessionManager.getSessionsWithUrls();
 		if(candidateSessions.length === 0)
 		{
+			probeMissCounts.clear();
 			clearProbeTimer();
 			return;
+		}
+
+		const activeIds = new Set(candidateSessions.map((s) => s.id));
+		for(const id of probeMissCounts.keys())
+		{
+			if(!activeIds.has(id))
+			{
+				probeMissCounts.delete(id);
+			}
 		}
 
 		isProbing = true;
@@ -183,8 +199,24 @@ function activate(context)
 			await Promise.all(
 				candidateSessions.map(async (session) =>
 				{
-					const ready = await filterReadyUrls(session.urls, 400);
+					const ready = await filterReadyUrls(session.urls, PROBE_TIMEOUT_MS);
 					const prevReady = session.readyUrls || [];
+
+					if(ready.length > 0)
+					{
+						probeMissCounts.delete(session.id);
+					}
+					else if(prevReady.length > 0)
+					{
+						const misses = (probeMissCounts.get(session.id) || 0) + 1;
+						probeMissCounts.set(session.id, misses);
+						if(misses < PROBE_MISS_THRESHOLD)
+						{
+							log(`Readiness probe miss ${misses}/${PROBE_MISS_THRESHOLD} (${session.id}); retaining ready state until retry.`);
+							return;
+						}
+					}
+
 					const changed = ready.length !== prevReady.length
 						|| ready.some((u, idx) => u !== prevReady[idx]);
 					if(changed)
@@ -460,10 +492,12 @@ function activate(context)
 								}
 							}
 
-							if(cmdKind === 'watch' && /dotnet watch\s+.*(?:Restarting|Waiting for a file to change|Building)/i.test(line))
+							if(cmdKind === 'watch' && /dotnet watch\s+.*Restarting/i.test(line))
 							{
 								sawRestart = true;
+								probeMissCounts.delete(id);
 								sessionManager.markNotReady(id, true);
+								scheduleNextProbe();
 							}
 
 							const urls = extractListeningUrlsFromOutput(line);
@@ -699,6 +733,11 @@ function activate(context)
 				findDotnetWatchProcesses(),
 				getVsCodeTerminalPids()
 			]);
+			if(procs === null)
+			{
+				log('Process polling failed or timed out; retaining existing process sessions.');
+				return;
+			}
 			const workspaceFolders = getWorkspaceFolderPaths();
 			const activeProcIds = new Set();
 			let shouldProbe = false;

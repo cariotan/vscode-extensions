@@ -2,7 +2,7 @@
  "name": "editorconfig-sync",
  "displayName": "EditorConfig Sync",
  "description": "Detects missing .editorconfig files or missing default properties and offers to create or merge them.",
- "version": "1.0.0",
+ "version": "1.0.1",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
@@ -16,9 +16,7 @@
   "install-local": "node -e \"const fs=require('fs'),{execSync}=require('child_process');execSync('npm run package '+(process.argv[1]||''),{stdio:'inherit'});const p=JSON.parse(fs.readFileSync('package.json','utf8'));execSync('code --install-extension '+p.name+'-'+p.version+'.vsix',{stdio:'inherit'})\""
  },
  "main": "./extension.js",
- "activationEvents": [
-  "onStartupFinished"
- ],
+ "activationEvents": [],
  "contributes": {
   "commands": [
    {

@@ -4,10 +4,10 @@ const { execFile } = require('child_process');
 const { isDotnetRunOrWatchCommand, getDotnetCommandKind } = require('./urlParser');
 
 /**
- * Lists running `dotnet watch` processes on the local machine.
- * Returns { pid, parentPid, commandLine, listeningPorts }[].
- * Never throws; returns [] on error.
- * @returns {Promise<Array<{ pid: number, parentPid: number, commandLine: string, listeningPorts: number[] }>>}
+ * Lists running `dotnet watch` / `dotnet run` processes on the local machine.
+ * Returns { pid, parentPid, kind, commandLine, childCommandLines, childExecutablePaths, listeningPorts }[],
+ * or `null` if process enumeration failed or timed out (so callers do not drop active sessions on transient errors).
+ * @returns {Promise<Array<{ pid: number, parentPid: number, kind: string, commandLine: string, childCommandLines: string[], childExecutablePaths: string[], listeningPorts: number[] }> | null>}
  */
 function findDotnetWatchProcesses()
 {
@@ -24,20 +24,35 @@ function findWindowsDotnetWatchProcesses()
 	{
 		const psScript = [
 			"$ErrorActionPreference = 'SilentlyContinue'",
-			"$dotnetProcs = @(Get-CimInstance Win32_Process -Filter \"Name='dotnet.exe' OR Name='dotnet'\" | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine)",
-			"$watches = @($dotnetProcs | Where-Object { $_.CommandLine -match '(?i)\\b(?:watch|run)\\b' })",
-			"if ($watches.Count -eq 0) { '[]'; exit 0 }",
-			"$allProcs = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine",
-			"if (-not $allProcs) { '[]'; exit 0 }",
-			"$conns = Get-NetTCPConnection -State Listen | Select-Object OwningProcess, LocalPort",
+			"$searcher = [System.Management.ManagementObjectSearcher]::new('SELECT ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine FROM Win32_Process')",
+			"$rawProcs = $searcher.Get()",
+			"if (-not $rawProcs) { '[]'; exit 0 }",
 			"$byParent = @{}",
 			"$byId = @{}",
-			"foreach ($p in $allProcs) {",
-			"  $pidInt = [int]$p.ProcessId",
-			"  $ppid = [int]$p.ParentProcessId",
-			"  $byId[$pidInt] = $p",
+			"$watches = [System.Collections.ArrayList]::new()",
+			"foreach ($p in $rawProcs) {",
+			"  $pidInt = [int]$p['ProcessId']",
+			"  $ppid = [int]$p['ParentProcessId']",
+			"  $name = [string]$p['Name']",
+			"  $exe = [string]$p['ExecutablePath']",
+			"  $cmd = [string]$p['CommandLine']",
+			"  $obj = [PSCustomObject]@{ ProcessId = $pidInt; ParentProcessId = $ppid; Name = $name; ExecutablePath = $exe; CommandLine = $cmd }",
+			"  $byId[$pidInt] = $obj",
 			"  if (-not $byParent.ContainsKey($ppid)) { $byParent[$ppid] = [System.Collections.ArrayList]::new() }",
-			"  [void]$byParent[$ppid].Add($p)",
+			"  [void]$byParent[$ppid].Add($obj)",
+			"  if (($name -ieq 'dotnet.exe' -or $name -ieq 'dotnet') -and $cmd -match '(?i)\\b(?:watch|run)\\b') {",
+			"    [void]$watches.Add($obj)",
+			"  }",
+			"}",
+			"if ($watches.Count -eq 0) { '[]'; exit 0 }",
+			"$portsByPid = @{}",
+			"foreach ($line in (netstat -ano)) {",
+			"  if ($line -match '^\\s*TCP\\s+\\S+:(\\d+)\\s+(?:0\\.0\\.0\\.0:0|\\[::\\]:0|\\*:0)\\s+\\S+\\s+(\\d+)\\s*$') {",
+			"    $portNum = [int]$Matches[1]",
+			"    $ownerPid = [int]$Matches[2]",
+			"    if (-not $portsByPid.ContainsKey($ownerPid)) { $portsByPid[$ownerPid] = [System.Collections.Generic.HashSet[int]]::new() }",
+			"    [void]$portsByPid[$ownerPid].Add($portNum)",
+			"  }",
 			"}",
 			"$watchIdSet = [System.Collections.Generic.HashSet[int]]::new()",
 			"foreach ($w in $watches) { [void]$watchIdSet.Add([int]$w.ProcessId) }",
@@ -61,10 +76,16 @@ function findWindowsDotnetWatchProcesses()
 			"    }",
 			"  }",
 			"  $appProcs = @($descendants | Where-Object { $_.CommandLine -notmatch '(?i)dotnet-watch\\.dll' -and $_.Name -notmatch '(?i)^(conhost|msbuild|vbcscompiler|csc|git)\\.exe$' })",
-			"  $appIds = @($appProcs | Select-Object -ExpandProperty ProcessId)",
 			"  $childCmds = @($appProcs | ForEach-Object { if ($_.CommandLine) { $_.CommandLine } elseif ($_.ExecutablePath) { $_.ExecutablePath } } | Where-Object { $_ })",
 			"  $childExes = @($appProcs | Select-Object -ExpandProperty ExecutablePath | Where-Object { $_ })",
-			"  $ports = if ($appIds.Count -gt 0) { @($conns | Where-Object { $appIds -contains $_.OwningProcess } | Select-Object -ExpandProperty LocalPort -Unique) } else { @() }",
+			"  $portSet = [System.Collections.Generic.HashSet[int]]::new()",
+			"  foreach ($ap in $appProcs) {",
+			"    $apId = [int]$ap.ProcessId",
+			"    if ($portsByPid.ContainsKey($apId)) {",
+			"      foreach ($pt in $portsByPid[$apId]) { [void]$portSet.Add($pt) }",
+			"    }",
+			"  }",
+			"  $ports = @($portSet)",
 			"  [PSCustomObject]@{ pid = $w.ProcessId; parentPid = $w.ParentProcessId; commandLine = $w.CommandLine; childCommandLines = $childCmds; childExecutablePaths = $childExes; listeningPorts = $ports }",
 			"}",
 			"@($result) | ConvertTo-Json -Compress -Depth 3"
@@ -73,12 +94,12 @@ function findWindowsDotnetWatchProcesses()
 		execFile(
 			'powershell.exe',
 			['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-			{ timeout: 5000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
+			{ timeout: 15000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
 			(err, stdout) =>
 			{
 				if(err || !stdout)
 				{
-					resolve([]);
+					resolve(null);
 					return;
 				}
 				try
@@ -100,15 +121,13 @@ function findWindowsDotnetWatchProcesses()
 							commandLine: item.commandLine,
 							childCommandLines: toStringArray(item.childCommandLines),
 							childExecutablePaths: toStringArray(item.childExecutablePaths),
-							listeningPorts: Array.isArray(item.listeningPorts)
-								? item.listeningPorts.map(Number).filter((n) => Number.isInteger(n) && n > 0)
-								: []
+							listeningPorts: toNumberArray(item.listeningPorts)
 						}));
 					resolve(valid);
 				}
 				catch
 				{
-					resolve([]);
+					resolve(null);
 				}
 			}
 		);
@@ -128,6 +147,12 @@ function toStringArray(val)
 	return [];
 }
 
+function toNumberArray(val)
+{
+	const raw = Array.isArray(val) ? val : (val !== null && val !== undefined ? [val] : []);
+	return raw.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+}
+
 function findUnixDotnetWatchProcesses()
 {
 	return new Promise((resolve) =>
@@ -135,12 +160,12 @@ function findUnixDotnetWatchProcesses()
 		execFile(
 			'ps',
 			['-eo', 'pid=,ppid=,args='],
-			{ timeout: 3000, maxBuffer: 1024 * 1024 },
+			{ timeout: 5000, maxBuffer: 1024 * 1024 },
 			(err, stdout) =>
 			{
 				if(err || !stdout)
 				{
-					resolve([]);
+					resolve(null);
 					return;
 				}
 				const allProcs = [];
