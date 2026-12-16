@@ -541,11 +541,47 @@ function patchViewImportsCshtmlContent(existingContent) {
 }
 
 /**
- * Adds missing Serilog PackageReferences and dev-only Content Update rules to a .csproj file.
- * @param {string} existingContent
+ * Adds missing Serilog PackageReferences and dev-only Content Update rules to a .csproj file,
+ * or creates a new Microsoft.NET.Sdk.Web .csproj when existingContent is null.
+ * @param {string | null} existingContent - null if .csproj does not exist yet
  * @returns {{ content: string, changed: boolean, addedPackages: string[] }}
  */
 function patchCsprojContent(existingContent) {
+	if (existingContent === null) {
+		const eol = '\r\n';
+		const lines = [
+			'<Project Sdk="Microsoft.NET.Sdk.Web">',
+			'\t<PropertyGroup>',
+			'\t\t<TargetFramework>net11.0-windows</TargetFramework>',
+			'\t\t<PlatformTarget>x64</PlatformTarget>',
+			'\t\t<RuntimeIdentifier>win-x64</RuntimeIdentifier>',
+			'\t\t<ImplicitUsings>enable</ImplicitUsings>',
+			'\t\t<Nullable>enable</Nullable>',
+			'\t\t<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>',
+			'\t\t<RollForward>LatestMajor</RollForward>',
+			'\t</PropertyGroup>',
+			'',
+			'\t<ItemGroup>',
+			...SERILOG_PACKAGES.map(
+				(pkg) => `\t\t<PackageReference Include="${pkg.include}" Version="${pkg.version}" />`
+			),
+			'\t</ItemGroup>',
+			'',
+			'\t<ItemGroup>',
+			...DEV_ONLY_CONTENT_UPDATES.map(
+				(relPath) => `\t\t<Content Update="${relPath}" CopyToPublishDirectory="Never" />`
+			),
+			'\t</ItemGroup>',
+			'',
+			'</Project>'
+		];
+		return {
+			content: lines.join(eol),
+			changed: true,
+			addedPackages: SERILOG_PACKAGES.map((p) => p.include)
+		};
+	}
+
 	let content = existingContent;
 	let changed = false;
 	const eol = detectEol(existingContent);
@@ -799,14 +835,25 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath, options) {
 
 	/** @type {string[]} */
 	let addedPackages = [];
-	const targetCsproj = csprojPath || (await findWebCsprojInDir(projectDir));
-	if (targetCsproj && fs.existsSync(targetCsproj)) {
-		const existingCsproj = await fs.promises.readFile(targetCsproj, 'utf8');
+	/** @type {'created' | 'updated' | 'unchanged'} */
+	let csprojStatus = 'unchanged';
+	const existingCsprojPath = csprojPath && fs.existsSync(csprojPath)
+		? csprojPath
+		: await findWebCsprojInDir(projectDir);
+	if (existingCsprojPath) {
+		const existingCsproj = await fs.promises.readFile(existingCsprojPath, 'utf8');
 		const patchedCsproj = patchCsprojContent(existingCsproj);
 		if (patchedCsproj.changed) {
-			await fs.promises.writeFile(targetCsproj, patchedCsproj.content, 'utf8');
+			await fs.promises.writeFile(existingCsprojPath, patchedCsproj.content, 'utf8');
 			addedPackages = patchedCsproj.addedPackages;
+			csprojStatus = 'updated';
 		}
+	} else {
+		const newCsprojPath = csprojPath || path.join(projectDir, `${path.basename(path.resolve(projectDir))}.csproj`);
+		const createdCsproj = patchCsprojContent(null);
+		await fs.promises.writeFile(newCsprojPath, createdCsproj.content, 'utf8');
+		addedPackages = createdCsproj.addedPackages;
+		csprojStatus = 'created';
 	}
 
 	const programCsPath = path.join(projectDir, 'Program.cs');
@@ -904,6 +951,7 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath, options) {
 		addedHelperFiles: missingHelpers,
 		addedAssetFiles: missingAssets,
 		addedPackages,
+		csprojStatus,
 		programCsStatus,
 		layoutUpdated,
 		layoutStatus,

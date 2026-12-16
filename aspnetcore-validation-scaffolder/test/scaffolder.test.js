@@ -201,6 +201,28 @@ test('patchViewImportsCshtmlContent creates or appends TagHelpers directive and 
 	assert.equal(secondPatched.content, patched.content);
 });
 
+test('patchCsprojContent creates a new Web SDK .csproj when missing and is idempotent', () => {
+	const created = patchCsprojContent(null);
+	assert.equal(created.changed, true);
+	assert.equal(created.addedPackages.length, SERILOG_PACKAGES.length);
+	assert.equal(isWebSdkCsproj(created.content), true);
+	assert.match(created.content, /<TargetFramework>net11\.0-windows<\/TargetFramework>/);
+	assert.match(created.content, /<PlatformTarget>x64<\/PlatformTarget>/);
+	assert.match(created.content, /<RuntimeIdentifier>win-x64<\/RuntimeIdentifier>/);
+	assert.match(created.content, /<ImplicitUsings>enable<\/ImplicitUsings>/);
+	assert.match(created.content, /<Nullable>enable<\/Nullable>/);
+	assert.match(created.content, /<EnforceCodeStyleInBuild>true<\/EnforceCodeStyleInBuild>/);
+	assert.match(created.content, /<RollForward>LatestMajor<\/RollForward>/);
+	assert.match(created.content, /Include="Serilog\.AspNetCore"/);
+	assert.match(created.content, /Include="Serilog\.Settings\.Configuration"/);
+	assert.match(created.content, /Include="Serilog\.Sinks\.File"/);
+	assert.match(created.content, /Content Update="wwwroot\\js\\devonly\\\*\*" CopyToPublishDirectory="Never"/);
+
+	const second = patchCsprojContent(created.content);
+	assert.equal(second.changed, false);
+	assert.equal(second.addedPackages.length, 0);
+});
+
 test('patchCsprojContent adds missing Serilog PackageReferences and is idempotent', () => {
 	const input = [
 		'<Project Sdk="Microsoft.NET.Sdk.Web">',
@@ -271,6 +293,8 @@ test('scaffoldProject creates missing files and is idempotent', async () => {
 		assert.equal(first.addedValidationFiles.length, VALIDATION_FILES.length);
 		assert.equal(first.addedHelperFiles.length, HELPER_FILES.length);
 		assert.equal(first.addedAssetFiles.length, ASSET_FILES.length);
+		assert.equal(first.csprojStatus, 'created');
+		assert.equal(first.addedPackages.length, SERILOG_PACKAGES.length);
 		assert.equal(first.programCsStatus, 'created');
 		assert.equal(first.appSettingsStatus, 'created');
 		assert.equal(first.launchSettingsStatus, 'created');
@@ -281,6 +305,11 @@ test('scaffoldProject creates missing files and is idempotent', async () => {
 		for (const rel of [...VALIDATION_FILES, ...HELPER_FILES, ...ASSET_FILES]) {
 			assert.equal(fs.existsSync(path.join(tmpDir, rel)), true, `Expected ${rel} to exist`);
 		}
+		const expectedCsprojPath = path.join(tmpDir, `${path.basename(tmpDir)}.csproj`);
+		assert.equal(fs.existsSync(expectedCsprojPath), true, 'Expected .csproj to be created');
+		const csprojContent = await fs.promises.readFile(expectedCsprojPath, 'utf8');
+		assert.equal(isWebSdkCsproj(csprojContent), true);
+		assert.match(csprojContent, /<TargetFramework>net11\.0-windows<\/TargetFramework>/);
 		assert.equal(fs.existsSync(path.join(tmpDir, 'Program.cs')), true);
 		assert.equal(fs.existsSync(path.join(tmpDir, 'appsettings.json')), true);
 		assert.equal(fs.existsSync(path.join(tmpDir, 'Properties', 'launchSettings.json')), true);
@@ -292,10 +321,29 @@ test('scaffoldProject creates missing files and is idempotent', async () => {
 		assert.equal(second.addedValidationFiles.length, 0);
 		assert.equal(second.addedHelperFiles.length, 0);
 		assert.equal(second.addedAssetFiles.length, 0);
+		assert.equal(second.csprojStatus, 'unchanged');
+		assert.equal(second.addedPackages.length, 0);
 		assert.equal(second.programCsStatus, 'unchanged');
 		assert.equal(second.appSettingsStatus, 'unchanged');
 		assert.equal(second.launchSettingsStatus, 'unchanged');
 		assert.equal(second.layoutUpdated, false);
+	} finally {
+		await fs.promises.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('scaffoldProject creates .csproj with custom name when csprojPath does not exist yet', async () => {
+	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'aspnetcore-val-custom-'));
+	try {
+		const customCsprojPath = path.join(tmpDir, 'CustomApp.csproj');
+		const first = await scaffoldProject(tmpDir, TEMPLATES_DIR, customCsprojPath);
+		assert.equal(first.csprojStatus, 'created');
+		assert.equal(fs.existsSync(customCsprojPath), true);
+		const content = await fs.promises.readFile(customCsprojPath, 'utf8');
+		assert.equal(isWebSdkCsproj(content), true);
+
+		const second = await scaffoldProject(tmpDir, TEMPLATES_DIR, customCsprojPath);
+		assert.equal(second.csprojStatus, 'unchanged');
 	} finally {
 		await fs.promises.rm(tmpDir, { recursive: true, force: true });
 	}

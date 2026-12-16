@@ -29,11 +29,13 @@ function activate(context) {
 
 	/**
 	 * Runs scaffolding for a single project directory and reports the result.
-	 * @param {string} csprojPath
+	 * @param {string} projectDir
+	 * @param {string} [csprojPath]
 	 */
-	async function applyScaffolding(csprojPath) {
-		const projectDir = path.dirname(csprojPath);
-		const projectName = path.basename(csprojPath, '.csproj');
+	async function applyScaffolding(projectDir, csprojPath) {
+		const projectName = csprojPath
+			? path.basename(csprojPath, '.csproj')
+			: path.basename(projectDir);
 
 		/** @type {'Views' | 'Pages' | null} */
 		let createLayoutIn = null;
@@ -67,6 +69,7 @@ function activate(context) {
 		if (
 			totalFiles === 0 &&
 			result.addedPackages.length === 0 &&
+			result.csprojStatus === 'unchanged' &&
 			result.programCsStatus === 'unchanged' &&
 			result.layoutStatus === 'unchanged' &&
 			result.viewStartStatus === 'unchanged' &&
@@ -81,6 +84,9 @@ function activate(context) {
 		}
 
 		const parts = [];
+		if (result.csprojStatus === 'created') {
+			parts.push(`${projectName}.csproj created`);
+		}
 		if (result.addedValidationFiles.length > 0) {
 			parts.push(`${result.addedValidationFiles.length} validation file(s)`);
 		}
@@ -90,7 +96,7 @@ function activate(context) {
 		if (result.addedAssetFiles.length > 0) {
 			parts.push(`${result.addedAssetFiles.length} asset/config file(s)`);
 		}
-		if (result.addedPackages.length > 0) {
+		if (result.csprojStatus !== 'created' && result.addedPackages.length > 0) {
 			parts.push(`${result.addedPackages.length} Serilog package(s)`);
 		}
 		if (result.programCsStatus !== 'unchanged') {
@@ -139,24 +145,74 @@ function activate(context) {
 			}
 		}
 
-		if (webProjects.length === 0) {
-			vscode.window.showInformationMessage('No Microsoft.NET.Sdk.Web projects found in this workspace.');
-			return;
-		}
+		/** @type {string} */
+		let targetDir;
+		/** @type {string | undefined} */
+		let targetCsproj;
 
-		let target = webProjects[0];
-		if (webProjects.length > 1) {
-			const picked = await vscode.window.showQuickPick(webProjects, {
-				placeHolder: 'Select an ASP.NET Core Web project to add Services/Validation to'
-			});
-			if (!picked) {
+		if (webProjects.length > 0) {
+			let target = webProjects[0];
+			if (webProjects.length > 1) {
+				const picked = await vscode.window.showQuickPick(webProjects, {
+					placeHolder: 'Select an ASP.NET Core Web project to add Services/Validation to'
+				});
+				if (!picked) {
+					return;
+				}
+				target = picked;
+			}
+			targetDir = path.dirname(target.csprojPath);
+			targetCsproj = target.csprojPath;
+		} else {
+			const folders = vscode.workspace.workspaceFolders;
+			if (!folders || folders.length === 0) {
+				vscode.window.showInformationMessage('No workspace folder is open.');
 				return;
 			}
-			target = picked;
+
+			let targetFolder = folders[0];
+			if (folders.length > 1) {
+				const picked = await vscode.window.showQuickPick(
+					folders.map((folder) => ({
+						label: folder.name,
+						description: folder.uri.fsPath,
+						folder
+					})),
+					{
+						placeHolder: 'Select a workspace folder to scaffold the ASP.NET Core project into'
+					}
+				);
+				if (!picked) {
+					return;
+				}
+				targetFolder = picked.folder;
+			}
+			targetDir = targetFolder.uri.fsPath;
+			const defaultProjectName = path.basename(targetDir);
+			const enteredName = await vscode.window.showInputBox({
+				prompt: 'No .csproj found. Enter a name for the new project',
+				value: defaultProjectName,
+				placeHolder: 'e.g. MyWebApp',
+				validateInput: (value) => {
+					const trimmed = value.trim().replace(/\.csproj$/i, '');
+					if (!trimmed) {
+						return 'Project name cannot be empty.';
+					}
+					if (/[<>:"/\\|?*]/.test(trimmed)) {
+						return 'Project name contains invalid filename characters.';
+					}
+					return null;
+				}
+			});
+			if (enteredName === undefined) {
+				return;
+			}
+			const cleanName = enteredName.trim().replace(/\.csproj$/i, '');
+			targetCsproj = path.join(targetDir, `${cleanName}.csproj`);
 		}
 
 		try {
-			await applyScaffolding(target.csprojPath);
+			await applyScaffolding(targetDir, targetCsproj);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			vscode.window.showErrorMessage(`Failed to scaffold validation classes: ${message}`);

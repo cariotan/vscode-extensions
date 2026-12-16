@@ -161,6 +161,144 @@ function getVersionNumber(filePath)
 	return max
 }
 
+const FUZZY_NEG_INF = -1000000000
+
+function isSubsequence(query, lowerTarget)
+{
+	const qLen = query.length
+	if(qLen === 0) return true
+	const tLen = lowerTarget.length
+	if(qLen > tLen) return false
+
+	let qi = 0
+	for(let i = 0; i < tLen; i++)
+	{
+		if(lowerTarget.charCodeAt(i) === query.charCodeAt(qi))
+		{
+			qi++
+			if(qi === qLen) return true
+		}
+	}
+	return false
+}
+
+function isWordBoundary(str, idx)
+{
+	if(idx === 0) return true
+	const prev = str.charCodeAt(idx - 1)
+	const curr = str.charCodeAt(idx)
+	// After '/', '\', '.', '-', '_', ' '
+	if(prev === 47 || prev === 92 || prev === 46 || prev === 45 || prev === 95 || prev === 32)
+	{
+		return true
+	}
+	// camelCase / PascalCase: lowercase or digit followed by uppercase
+	const prevIsLowerOrDigit = (prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57)
+	const currIsUpper = curr >= 65 && curr <= 90
+	if(prevIsLowerOrDigit && currIsUpper)
+	{
+		return true
+	}
+	// Acronym boundary: uppercase followed by uppercase then lowercase (e.g. HTTPServer -> S)
+	if(prev >= 65 && prev <= 90 && currIsUpper && idx + 1 < str.length)
+	{
+		const next = str.charCodeAt(idx + 1)
+		if(next >= 97 && next <= 122)
+		{
+			return true
+		}
+	}
+	return false
+}
+
+function computeFuzzyScore(query, target, lowerTarget)
+{
+	const qLen = query.length
+	const tLen = lowerTarget.length
+	if(qLen === 0) return 0
+	if(!isSubsequence(query, lowerTarget)) return FUZZY_NEG_INF
+
+	if(qLen > 64 || tLen > 512)
+	{
+		return 1
+	}
+
+	const MATCH_SCORE = 1
+	const CONSECUTIVE_BONUS = 15
+	const BOUNDARY_BONUS = 12
+	const START_BONUS = 16
+	const GAP_START_PENALTY = 3
+	const GAP_EXTEND_PENALTY = 1
+
+	const boundary = new Uint8Array(tLen)
+	for(let j = 0; j < tLen; j++)
+	{
+		boundary[j] = isWordBoundary(target, j) ? 1 : 0
+	}
+
+	let prevMatch = new Int32Array(tLen)
+	let currMatch = new Int32Array(tLen)
+
+	const q0 = query.charCodeAt(0)
+	for(let j = 0; j < tLen; j++)
+	{
+		if(lowerTarget.charCodeAt(j) === q0)
+		{
+			const bonus = j === 0 ? START_BONUS : (boundary[j] ? BOUNDARY_BONUS : 0)
+			prevMatch[j] = MATCH_SCORE + bonus - Math.min(j, 15)
+		}
+		else
+		{
+			prevMatch[j] = FUZZY_NEG_INF
+		}
+	}
+
+	for(let i = 1; i < qLen; i++)
+	{
+		const qi = query.charCodeAt(i)
+		let bestWithGap = FUZZY_NEG_INF
+
+		for(let j = 0; j < tLen; j++)
+		{
+			if(j >= 2)
+			{
+				const extended = bestWithGap > FUZZY_NEG_INF / 2 ? bestWithGap - GAP_EXTEND_PENALTY : FUZZY_NEG_INF
+				const started = prevMatch[j - 2] > FUZZY_NEG_INF / 2
+					? prevMatch[j - 2] - GAP_START_PENALTY - GAP_EXTEND_PENALTY
+					: FUZZY_NEG_INF
+				bestWithGap = extended > started ? extended : started
+			}
+
+			if(j >= i && lowerTarget.charCodeAt(j) === qi)
+			{
+				const bBonus = boundary[j] ? BOUNDARY_BONUS : 0
+				const fromConsec = prevMatch[j - 1] > FUZZY_NEG_INF / 2
+					? prevMatch[j - 1] + MATCH_SCORE + CONSECUTIVE_BONUS + bBonus
+					: FUZZY_NEG_INF
+				const fromGap = bestWithGap > FUZZY_NEG_INF / 2
+					? bestWithGap + MATCH_SCORE + bBonus
+					: FUZZY_NEG_INF
+				currMatch[j] = fromConsec > fromGap ? fromConsec : fromGap
+			}
+			else
+			{
+				currMatch[j] = FUZZY_NEG_INF
+			}
+		}
+
+		const tmp = prevMatch
+		prevMatch = currMatch
+		currMatch = tmp
+	}
+
+	let best = FUZZY_NEG_INF
+	for(let j = qLen - 1; j < tLen; j++)
+	{
+		if(prevMatch[j] > best) best = prevMatch[j]
+	}
+	return best
+}
+
 function createFileEntry(fsPath, relativePath, uri = null)
 {
 	const lastSlash = relativePath.lastIndexOf('/')
@@ -543,41 +681,65 @@ function activate(context)
 				const file = cachedFilesData[i]
 				if(terms.length === 0)
 				{
-					matched.push({ file, exactScore: 0 })
+					matched.push({ file, exactScore: 0, fuzzyScore: 0 })
 					continue
 				}
 
 				const lowerPath = file.lowerRelativePath
-				let allMatch = true
+				let allSubseq = true
 				for(let t = 0; t < terms.length; t++)
 				{
-					if(!lowerPath.includes(terms[t]))
+					if(!isSubsequence(terms[t], lowerPath))
 					{
-						allMatch = false
+						allSubseq = false
 						break
 					}
 				}
-				if(!allMatch) continue
+				if(!allSubseq) continue
 
 				const lowerName = file.lowerFileName
-				let exactScore = 1
+				let exactScore = -1
+				let fuzzyScore = 0
 				if(lowerName === rawQueryWithoutSpaces) exactScore = 5
 				else if(lowerName.startsWith(rawQueryWithoutSpaces)) exactScore = 4
 				else if(lowerName.includes(rawQueryWithoutSpaces)) exactScore = 3
 				else if(terms.every(term => lowerName.includes(term))) exactScore = 2
+				else if(terms.every(term => lowerPath.includes(term))) exactScore = 1
+				else if(terms.every(term => isSubsequence(term, lowerName)))
+				{
+					exactScore = 0
+					for(let t = 0; t < terms.length; t++)
+					{
+						fuzzyScore += computeFuzzyScore(terms[t], file.fileName, lowerName)
+					}
+				}
+				else
+				{
+					exactScore = -1
+					for(let t = 0; t < terms.length; t++)
+					{
+						fuzzyScore += computeFuzzyScore(terms[t], file.relativePath, lowerPath)
+					}
+				}
 
-				matched.push({ file, exactScore })
+				matched.push({ file, exactScore, fuzzyScore })
 			}
 
 			matched.sort((a, b) =>
 			{
 				if(a.exactScore !== b.exactScore) return b.exactScore - a.exactScore
 
+				if(a.exactScore <= 0 && a.fuzzyScore !== b.fuzzyScore)
+				{
+					return b.fuzzyScore - a.fuzzyScore
+				}
+
 				const priorityA = highPriorityExts.has(a.file.ext) ? 1 : (lowPriorityExts.has(a.file.ext) ? -1 : 0)
 				const priorityB = highPriorityExts.has(b.file.ext) ? 1 : (lowPriorityExts.has(b.file.ext) ? -1 : 0)
 
 				if(priorityA !== priorityB) return priorityB - priorityA
-				return b.file.version - a.file.version
+				if(a.file.version !== b.file.version) return b.file.version - a.file.version
+				return a.file.fileName.length - b.file.fileName.length
 			})
 
 			const topFiles = matched.slice(0, 100)
@@ -848,22 +1010,41 @@ function activate(context)
 									}
 
 									const lowerName = sym.name.toLowerCase()
-									const searchableTarget = `${lowerName} ${(sym.containerName || '').toLowerCase()} ${relativePath.toLowerCase()}`
+									const searchableRaw = `${sym.name} ${sym.containerName || ''} ${relativePath}`
+									const searchableTarget = searchableRaw.toLowerCase()
 
-									const allTermsMatch = terms.every(term => searchableTarget.includes(term))
+									const allTermsMatch = terms.every(term => isSubsequence(term, searchableTarget))
 									if(!allTermsMatch) return { sym, matched: false }
 
-									let exactScore = 0
+									let exactScore = -1
+									let fuzzyScore = 0
 									if(lowerName === rawQueryWithoutSpaces) exactScore = 5
 									else if(lowerName.startsWith(rawQueryWithoutSpaces)) exactScore = 4
 									else if(lowerName.includes(rawQueryWithoutSpaces)) exactScore = 3
 									else if(terms.every(term => lowerName.includes(term))) exactScore = 2
-									else exactScore = 1
+									else if(terms.every(term => searchableTarget.includes(term))) exactScore = 1
+									else if(terms.every(term => isSubsequence(term, lowerName)))
+									{
+										exactScore = 0
+										for(let t = 0; t < terms.length; t++)
+										{
+											fuzzyScore += computeFuzzyScore(terms[t], sym.name, lowerName)
+										}
+									}
+									else
+									{
+										exactScore = -1
+										for(let t = 0; t < terms.length; t++)
+										{
+											fuzzyScore += computeFuzzyScore(terms[t], searchableRaw, searchableTarget)
+										}
+									}
 
 									return {
 										sym,
 										relativePath,
 										exactScore,
+										fuzzyScore,
 										matched: true
 									}
 								})
@@ -871,8 +1052,11 @@ function activate(context)
 								.sort((a, b) =>
 								{
 									if(a.exactScore !== b.exactScore) return b.exactScore - a.exactScore
+									if(a.exactScore <= 0 && a.fuzzyScore !== b.fuzzyScore) return b.fuzzyScore - a.fuzzyScore
 
-									return getVersionNumber(b.relativePath) - getVersionNumber(a.relativePath)
+									const versionDiff = getVersionNumber(b.relativePath) - getVersionNumber(a.relativePath)
+									if(versionDiff !== 0) return versionDiff
+									return a.sym.name.length - b.sym.name.length
 								})
 								.slice(0, 100)
 
