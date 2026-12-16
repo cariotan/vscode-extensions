@@ -522,24 +522,39 @@ function createViewStartCshtmlContent() {
 }
 
 /**
- * Ensures @addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers is present in _ViewImports.cshtml,
- * or creates a minimal _ViewImports.cshtml when existingContent is null.
+ * Ensures @addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers and @inject IConfiguration Configuration
+ * are present in _ViewImports.cshtml, or creates a minimal _ViewImports.cshtml when existingContent is null.
  * @param {string | null} existingContent - null if _ViewImports.cshtml does not exist yet
  * @returns {{ content: string, changed: boolean }}
  */
 function patchViewImportsCshtmlContent(existingContent) {
 	const tagHelperLine = '@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers';
+	const injectConfigLine = '@inject IConfiguration Configuration';
 	if (existingContent === null) {
-		return { content: tagHelperLine, changed: true };
+		const eol = '\r\n';
+		return { content: [tagHelperLine, injectConfigLine].join(eol), changed: true };
 	}
 
-	if (/@addTagHelper\s+\*\s*,\s*Microsoft\.AspNetCore\.Mvc\.TagHelpers\b/i.test(existingContent)) {
+	const hasTagHelper = /@addTagHelper\s+\*\s*,\s*Microsoft\.AspNetCore\.Mvc\.TagHelpers\b/i.test(existingContent);
+	const hasInjectConfig = /@inject\s+(?:Microsoft\.Extensions\.Configuration\.)?IConfiguration\s+Configuration\b/.test(existingContent);
+
+	/** @type {string[]} */
+	const missingLines = [];
+	if (!hasTagHelper) {
+		missingLines.push(tagHelperLine);
+	}
+	if (!hasInjectConfig) {
+		missingLines.push(injectConfigLine);
+	}
+
+	if (missingLines.length === 0) {
 		return { content: existingContent, changed: false };
 	}
 
 	const eol = detectEol(existingContent);
 	const trimmedEnd = existingContent.replace(/[ \t\r\n]+$/, '');
-	const content = trimmedEnd.length > 0 ? `${trimmedEnd}${eol}${tagHelperLine}` : tagHelperLine;
+	const appended = missingLines.join(eol);
+	const content = trimmedEnd.length > 0 ? `${trimmedEnd}${eol}${appended}` : appended;
 	return { content, changed: true };
 }
 

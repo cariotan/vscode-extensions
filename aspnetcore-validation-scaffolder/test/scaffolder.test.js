@@ -182,10 +182,13 @@ test('createViewStartCshtmlContent sets Layout to _Layout', () => {
 	assert.equal(content, '@{\r\n\tLayout = "_Layout";\r\n}');
 });
 
-test('patchViewImportsCshtmlContent creates or appends TagHelpers directive and is idempotent', () => {
+test('patchViewImportsCshtmlContent creates or appends TagHelpers and IConfiguration directives and is idempotent', () => {
 	const created = patchViewImportsCshtmlContent(null);
 	assert.equal(created.changed, true);
-	assert.equal(created.content, '@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers');
+	assert.equal(
+		created.content,
+		'@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\r\n@inject IConfiguration Configuration'
+	);
 
 	const secondCreated = patchViewImportsCshtmlContent(created.content);
 	assert.equal(secondCreated.changed, false);
@@ -194,11 +197,22 @@ test('patchViewImportsCshtmlContent creates or appends TagHelpers directive and 
 	const existing = '@using MyApp.Models\n';
 	const patched = patchViewImportsCshtmlContent(existing);
 	assert.equal(patched.changed, true);
-	assert.equal(patched.content, '@using MyApp.Models\n@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers');
+	assert.equal(
+		patched.content,
+		'@using MyApp.Models\n@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n@inject IConfiguration Configuration'
+	);
 
 	const secondPatched = patchViewImportsCshtmlContent(patched.content);
 	assert.equal(secondPatched.changed, false);
 	assert.equal(secondPatched.content, patched.content);
+
+	const existingWithTagHelperOnly = '@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n';
+	const patchedConfig = patchViewImportsCshtmlContent(existingWithTagHelperOnly);
+	assert.equal(patchedConfig.changed, true);
+	assert.equal(
+		patchedConfig.content,
+		'@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n@inject IConfiguration Configuration'
+	);
 });
 
 test('patchCsprojContent creates a new Web SDK .csproj when missing and is idempotent', () => {
@@ -377,7 +391,10 @@ test('scaffoldProject creates minimal _Layout.cshtml under Views or Pages when r
 			const viewImportsPath = path.join(tmpDir, folder, '_ViewImports.cshtml');
 			assert.equal(fs.existsSync(viewImportsPath), true);
 			const viewImportsContent = await fs.promises.readFile(viewImportsPath, 'utf8');
-			assert.equal(viewImportsContent, '@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers');
+			assert.equal(
+				viewImportsContent,
+				'@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\r\n@inject IConfiguration Configuration'
+			);
 
 			const objectTemplatePath = path.join(tmpDir, folder, 'Shared', 'EditorTemplates', 'Object.cshtml');
 			assert.equal(fs.existsSync(objectTemplatePath), true);
