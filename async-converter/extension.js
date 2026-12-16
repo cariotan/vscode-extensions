@@ -230,26 +230,6 @@ function activate(context)
 		const lineRange = doc.lineAt(methodLineNumber).range;
 		edit.replace(doc.uri, lineRange, result.newSignature);
 
-		// Add using System.Threading.Tasks; if missing
-		const fullText = doc.getText();
-		if(!/using\s+System\.Threading\.Tasks;/.test(fullText))
-		{
-			let insertLine = 0;
-			for(let i = 0; i < doc.lineCount; i++)
-			{
-				const line = doc.lineAt(i).text;
-				if(/^using\s+\w/.test(line))
-				{
-					insertLine = i + 1;
-				}
-				else if(line.trim() && !line.startsWith('//'))
-				{
-					break;
-				}
-			}
-			edit.insert(doc.uri, new vscode.Position(insertLine, 0), 'using System.Threading.Tasks;\n');
-		}
-
 		await vscode.workspace.applyEdit(edit);
 		vscode.window.showInformationMessage(`Converted '${result.methodName}' to async successfully!`);
 	});

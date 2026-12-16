@@ -2,7 +2,7 @@
  "name": "async-converter",
  "displayName": "Async Converter",
  "description": "Convert a C# function to async",
- "version": "0.0.4",
+ "version": "0.0.5",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
