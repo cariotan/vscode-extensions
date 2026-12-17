@@ -1,8 +1,8 @@
 {
  "name": "release-branch",
  "displayName": "Release Branch",
- "description": "Create a local git branch named release-YYYY-MM-DD.",
- "version": "1.0.1",
+ "description": "Create a local git branch named release-<project>-YYYY-MM-DD.",
+ "version": "1.0.3",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
@@ -16,13 +16,25 @@
   "install-local": "node -e \"const fs=require('fs'),{execSync}=require('child_process');execSync('npm run package '+(process.argv[1]||''),{stdio:'inherit'});const p=JSON.parse(fs.readFileSync('package.json','utf8'));execSync('code --install-extension '+p.name+'-'+p.version+'.vsix',{stdio:'inherit'})\""
  },
  "main": "./extension.js",
- "activationEvents": [],
+ "activationEvents": [
+  "onStartupFinished"
+ ],
  "contributes": {
   "commands": [
    {
     "command": "releaseBranch.create",
     "title": "Release Branch: Create"
    }
-  ]
+  ],
+  "configuration": {
+   "title": "Release Branch",
+   "properties": {
+    "releaseBranch.promptAfterDotnetPublish": {
+     "type": "boolean",
+     "default": true,
+     "description": "Show a prompt to create a release branch after dotnet publish succeeds."
+    }
+   }
+  }
  }
 }
