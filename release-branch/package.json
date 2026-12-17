@@ -2,7 +2,7 @@
  "name": "release-branch",
  "displayName": "Release Branch",
  "description": "Create a local git branch named release-<project>-YYYY-MM-DD.",
- "version": "1.0.3",
+ "version": "1.0.4",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
@@ -32,7 +32,18 @@
     "releaseBranch.promptAfterDotnetPublish": {
      "type": "boolean",
      "default": true,
-     "description": "Show a prompt to create a release branch after dotnet publish succeeds."
+     "description": "Show a prompt to create a release branch after a publish command succeeds."
+    },
+    "releaseBranch.publishCommandPatterns": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "default": [
+      "\\bdotnet(?:\\.exe)?\\s+publish\\b",
+      "^\\s*pub(?:\\s|$)"
+     ],
+     "description": "Regex patterns (case-insensitive) for terminal commands that should trigger the release branch prompt on success."
     }
    }
   }

@@ -128,7 +128,29 @@ function activate(context)
 
 function isDotnetPublishCommand(commandLine)
 {
-	return /\bdotnet(?:\.exe)?\s+publish\b/i.test(String(commandLine || ''))
+	const text = String(commandLine || '')
+	const config = vscode.workspace.getConfiguration('releaseBranch')
+	const patterns = config.get('publishCommandPatterns', [
+		'\\bdotnet(?:\\.exe)?\\s+publish\\b',
+		'^\\s*pub(?:\\s|$)'
+	])
+
+	if(!Array.isArray(patterns))
+	{
+		return false
+	}
+
+	return patterns.some((pattern) =>
+	{
+		try
+		{
+			return new RegExp(pattern, 'i').test(text)
+		}
+		catch
+		{
+			return false
+		}
+	})
 }
 
 function isDotnetPublishTask(task)
