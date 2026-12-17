@@ -2,7 +2,7 @@
  "name": "page-title-configurator",
  "displayName": "Page Title Configurator",
  "description": "Prompts to configure missing appsettings.json and EnsureAppsettingConfigured.cs keys when typing GetStringOrThrow(\"...\") in .cshtml or .cs files.",
- "version": "1.0.3",
+ "version": "1.0.4",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {
@@ -12,8 +12,7 @@
   "Other"
  ],
  "activationEvents": [
-  "workspaceContains:**/*.csproj",
-  "workspaceContains:**/appsettings.json"
+  "onStartupFinished"
  ],
  "main": "./extension.js",
  "scripts": {

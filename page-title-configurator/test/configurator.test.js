@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
 	extractConfigKey,
+	extractAllConfigKeys,
 	hasConfigKeyInAppsettings,
 	upsertConfigKeyInAppsettings,
 	hasConfigKeyInEnsure,
@@ -96,4 +97,21 @@ test('EnsureAppsettingConfigured.cs inserts section keys and top-level keys prop
 
 	// Duplicate is a no-op
 	assert.equal(insertConfigKeyInEnsure(res.content, 'AnyKey').changed, false);
+});
+
+test('extractAllConfigKeys extracts all unique valid keys across a multi-line document', () => {
+	const doc = [
+		'@page',
+		'@{',
+		'\tViewData["Title"] = Configuration.GetStringOrThrow("PageTitles:Home");',
+		'\tvar err = Configuration.GetStringOrThrow("ErrorMessages:General Error");',
+		'\tvar dup = Configuration.GetStringOrThrow("PageTitles:Home");',
+		'\tvar incomplete = Configuration.GetStringOrThrow("PageTitles:");',
+		'}',
+	].join('\r\n');
+
+	assert.deepEqual(extractAllConfigKeys(doc), [
+		{ fullKey: 'PageTitles:Home', section: 'PageTitles', parts: ['PageTitles', 'Home'] },
+		{ fullKey: 'ErrorMessages:General Error', section: 'ErrorMessages', parts: ['ErrorMessages', 'General Error'] },
+	]);
 });

@@ -648,7 +648,7 @@ function activate(context)
 
 		const quickPick = vscode.window.createQuickPick()
 		quickPick.title = MODE_TITLES.filesAndSymbols
-		quickPick.placeholder = 'Type to search files and symbols, ? for text, > for commands, or / for new file...'
+		quickPick.placeholder = 'Type to search files and symbols, ? for text, > for commands, or / or trailing $ for new file...'
 		quickPick.matchOnDescription = true
 		quickPick.matchOnDetail = true
 		quickPick.sortByLabel = false // Prevents VS Code from overriding custom sort order
@@ -778,7 +778,7 @@ function activate(context)
 		{
 			const val = quickPick.value
 			const trimmed = val.trim()
-			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>') || val.includes('/'))
+			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>') || val.includes('/') || trimmed.endsWith('$'))
 			{
 				return
 			}
@@ -947,11 +947,17 @@ function activate(context)
 			}
 			// --- END: ? Text Search Mode ---
 
-			// --- / Smart New File Mode (strip leading '/', otherwise transfer verbatim) ---
-			if(value.includes('/'))
+			// --- / or trailing $ Smart New File Mode ---
+			if(value.includes('/') || trimmedValue.endsWith('$'))
 			{
-				const leadingTrimmed = value.trimStart()
-				const newFileQuery = leadingTrimmed.startsWith('/') ? leadingTrimmed.slice(1) : value
+				let newFileQuery = trimmedValue.endsWith('$')
+					? trimmedValue.replace(/\$+$/, '').trimEnd()
+					: value
+				const leadingTrimmed = newFileQuery.trimStart()
+				if(leadingTrimmed.startsWith('/'))
+				{
+					newFileQuery = leadingTrimmed.slice(1)
+				}
 				quickPick.hide()
 				vscode.commands.executeCommand('smartNewFile.create', newFileQuery).then(undefined, err =>
 				{

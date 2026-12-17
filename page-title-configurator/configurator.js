@@ -1,4 +1,5 @@
 const CONFIG_KEY_REGEX = /\.GetStringOrThrow\(\s*"([^"\r\n]+)"/;
+const CONFIG_KEY_GLOBAL_REGEX = /\.GetStringOrThrow\(\s*"([^"\r\n]+)"/g;
 
 const SECTION_COMMENTS = {
 	PageTitles: /^\s*\/\/\s*Page titles\b/i,
@@ -6,20 +7,11 @@ const SECTION_COMMENTS = {
 };
 
 /**
- * Extracts a configuration key from a line containing .GetStringOrThrow("..."), or null if none/incomplete.
- * Ignores empty keys, trailing colons (e.g. "PageTitles:"), or leading/trailing whitespace on any segment.
- * @param {string} lineText
+ * Validates and parses a raw captured key string into { fullKey, section, parts }, or null if incomplete.
+ * @param {string} fullKey
  * @returns {{ fullKey: string, section: string | null, parts: string[] } | null}
  */
-function extractConfigKey(lineText) {
-	if (!lineText) {
-		return null;
-	}
-	const match = CONFIG_KEY_REGEX.exec(lineText);
-	if (!match) {
-		return null;
-	}
-	const fullKey = match[1];
+function parseConfigKey(fullKey) {
 	if (!fullKey || fullKey !== fullKey.trim()) {
 		return null;
 	}
@@ -34,6 +26,45 @@ function extractConfigKey(lineText) {
 		section: parts.length > 1 ? parts[0] : null,
 		parts,
 	};
+}
+
+/**
+ * Extracts a configuration key from a line containing .GetStringOrThrow("..."), or null if none/incomplete.
+ * Ignores empty keys, trailing colons (e.g. "PageTitles:"), or leading/trailing whitespace on any segment.
+ * @param {string} lineText
+ * @returns {{ fullKey: string, section: string | null, parts: string[] } | null}
+ */
+function extractConfigKey(lineText) {
+	if (!lineText) {
+		return null;
+	}
+	const match = CONFIG_KEY_REGEX.exec(lineText);
+	return match ? parseConfigKey(match[1]) : null;
+}
+
+/**
+ * Extracts all unique valid configuration keys from a full document.
+ * @param {string} text
+ * @returns {Array<{ fullKey: string, section: string | null, parts: string[] }>}
+ */
+function extractAllConfigKeys(text) {
+	if (!text) {
+		return [];
+	}
+	const seen = new Set();
+	const results = [];
+	CONFIG_KEY_GLOBAL_REGEX.lastIndex = 0;
+
+	let match;
+	while ((match = CONFIG_KEY_GLOBAL_REGEX.exec(text)) !== null) {
+		const parsed = parseConfigKey(match[1]);
+		if (parsed && !seen.has(parsed.fullKey)) {
+			seen.add(parsed.fullKey);
+			results.push(parsed);
+		}
+	}
+
+	return results;
 }
 
 /**
@@ -224,6 +255,7 @@ function insertConfigKeyInEnsure(csText, fullKey) {
 
 module.exports = {
 	extractConfigKey,
+	extractAllConfigKeys,
 	hasConfigKeyInAppsettings,
 	upsertConfigKeyInAppsettings,
 	hasConfigKeyInEnsure,

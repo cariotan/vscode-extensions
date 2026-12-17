@@ -2,7 +2,7 @@ const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 const {
-	extractConfigKey,
+	extractAllConfigKeys,
 	hasConfigKeyInAppsettings,
 	upsertConfigKeyInAppsettings,
 	hasConfigKeyInEnsure,
@@ -125,6 +125,26 @@ async function writeUpdatedText(filePath, newText) {
 	await fs.promises.writeFile(filePath, newText, 'utf8');
 }
 
+/**
+ * Returns true if the document is a watched .cshtml or .cs file (excluding EnsureAppsettingConfigured.cs).
+ * @param {vscode.TextDocument} document
+ * @returns {boolean}
+ */
+function isWatchedDocument(document) {
+	if (!document || document.uri.scheme !== 'file') {
+		return false;
+	}
+	const filePath = document.uri.fsPath;
+	const ext = path.extname(filePath).toLowerCase();
+	if (!WATCHED_EXTENSIONS.has(ext)) {
+		return false;
+	}
+	if (path.basename(filePath).toLowerCase() === ENSURE_FILE_NAME) {
+		return false;
+	}
+	return true;
+}
+
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
 	/** @type {Map<string, NodeJS.Timeout>} */
@@ -135,22 +155,18 @@ function activate(context) {
 	const dismissedKeys = new Set();
 
 	/**
-	 * Checks a line for an unconfigured GetStringOrThrow key and prompts the user.
+	 * Scans a document for unconfigured GetStringOrThrow keys and prompts the user.
 	 * @param {vscode.TextDocument} document
-	 * @param {number} lineNumber
 	 */
-	async function checkLine(document, lineNumber) {
-		if (lineNumber < 0 || lineNumber >= document.lineCount) {
+	async function checkDocument(document) {
+		if (!isWatchedDocument(document) || document.isClosed) {
 			return;
 		}
 
-		const lineText = document.lineAt(lineNumber).text;
-		const extracted = extractConfigKey(lineText);
-		if (!extracted) {
+		const keys = extractAllConfigKeys(document.getText());
+		if (keys.length === 0) {
 			return;
 		}
-
-		const { fullKey, section } = extracted;
 
 		const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
 		const projectRoot = await findProjectRootWithAppsettings(
@@ -164,114 +180,103 @@ function activate(context) {
 		const appsettingsPath = path.join(projectRoot, 'appsettings.json');
 		const ensurePath = await findEnsureFile(projectRoot);
 
-		let appsettingsText;
-		try {
-			appsettingsText = await readCurrentText(appsettingsPath);
-		} catch {
-			return;
-		}
-
-		const inAppsettings = hasConfigKeyInAppsettings(appsettingsText, fullKey);
-		let inEnsure = true;
-		if (ensurePath) {
+		for (const { fullKey, section } of keys) {
+			let appsettingsText;
 			try {
-				const ensureText = await readCurrentText(ensurePath);
-				inEnsure = hasConfigKeyInEnsure(ensureText, fullKey);
+				appsettingsText = await readCurrentText(appsettingsPath);
 			} catch {
-				inEnsure = true;
-			}
-		}
-
-		if (inAppsettings && inEnsure) {
-			return;
-		}
-
-		const promptId = `${projectRoot.toLowerCase()}::${fullKey}`;
-		if (activePrompts.has(promptId) || dismissedKeys.has(promptId)) {
-			return;
-		}
-
-		activePrompts.add(promptId);
-		try {
-			const choice = await vscode.window.showInformationMessage(
-				`"${fullKey}" is not configured.`,
-				'Configure'
-			);
-
-			if (choice !== 'Configure') {
-				dismissedKeys.add(promptId);
 				return;
 			}
 
-			const promptMeta = (section && SECTION_PROMPTS[section]) || { label: 'value', placeHolder: 'Enter value' };
-			let configValue;
-			if (!inAppsettings) {
-				configValue = await vscode.window.showInputBox({
-					title: `Configure ${fullKey}`,
-					prompt: `Enter the ${promptMeta.label} for "${fullKey}"`,
-					placeHolder: promptMeta.placeHolder,
-					ignoreFocusOut: true,
-					validateInput: (val) => (val.trim().length === 0 ? 'Value cannot be empty.' : null),
-				});
-
-				if (configValue === undefined) {
-					return;
+			const inAppsettings = hasConfigKeyInAppsettings(appsettingsText, fullKey);
+			let inEnsure = true;
+			if (ensurePath) {
+				try {
+					const ensureText = await readCurrentText(ensurePath);
+					inEnsure = hasConfigKeyInEnsure(ensureText, fullKey);
+				} catch {
+					inEnsure = true;
 				}
 			}
 
-			const updatedTargets = [];
-
-			if (!inAppsettings && configValue !== undefined) {
-				const latestAppsettings = await readCurrentText(appsettingsPath);
-				const updatedJson = upsertConfigKeyInAppsettings(latestAppsettings, fullKey, configValue);
-				await writeUpdatedText(appsettingsPath, updatedJson);
-				updatedTargets.push('appsettings.json');
+			if (inAppsettings && inEnsure) {
+				continue;
 			}
 
-			if (ensurePath && !inEnsure) {
-				const latestEnsure = await readCurrentText(ensurePath);
-				const { changed, content } = insertConfigKeyInEnsure(latestEnsure, fullKey);
-				if (changed) {
-					await writeUpdatedText(ensurePath, content);
-					updatedTargets.push(path.basename(ensurePath));
-				}
+			const promptId = `${projectRoot.toLowerCase()}::${fullKey}`;
+			if (activePrompts.has(promptId) || dismissedKeys.has(promptId)) {
+				continue;
 			}
 
-			if (updatedTargets.length > 0) {
-				vscode.window.setStatusBarMessage(
-					`Configured "${fullKey}" in ${updatedTargets.join(' & ')}`,
-					4000
+			activePrompts.add(promptId);
+			try {
+				const choice = await vscode.window.showInformationMessage(
+					`"${fullKey}" is not configured.`,
+					'Configure'
 				);
+
+				if (choice !== 'Configure') {
+					dismissedKeys.add(promptId);
+					continue;
+				}
+
+				const promptMeta = (section && SECTION_PROMPTS[section]) || { label: 'value', placeHolder: 'Enter value' };
+				let configValue;
+				if (!inAppsettings) {
+					configValue = await vscode.window.showInputBox({
+						title: `Configure ${fullKey}`,
+						prompt: `Enter the ${promptMeta.label} for "${fullKey}"`,
+						placeHolder: promptMeta.placeHolder,
+						ignoreFocusOut: true,
+						validateInput: (val) => (val.trim().length === 0 ? 'Value cannot be empty.' : null),
+					});
+
+					if (configValue === undefined) {
+						continue;
+					}
+				}
+
+				const updatedTargets = [];
+
+				if (!inAppsettings && configValue !== undefined) {
+					const latestAppsettings = await readCurrentText(appsettingsPath);
+					const updatedJson = upsertConfigKeyInAppsettings(latestAppsettings, fullKey, configValue);
+					await writeUpdatedText(appsettingsPath, updatedJson);
+					updatedTargets.push('appsettings.json');
+				}
+
+				if (ensurePath && !inEnsure) {
+					const latestEnsure = await readCurrentText(ensurePath);
+					const { changed, content } = insertConfigKeyInEnsure(latestEnsure, fullKey);
+					if (changed) {
+						await writeUpdatedText(ensurePath, content);
+						updatedTargets.push(path.basename(ensurePath));
+					}
+				}
+
+				if (updatedTargets.length > 0) {
+					vscode.window.setStatusBarMessage(
+						`Configured "${fullKey}" in ${updatedTargets.join(' & ')}`,
+						4000
+					);
+				}
+			} catch (err) {
+				vscode.window.showErrorMessage(
+					`Failed to configure "${fullKey}": ${err instanceof Error ? err.message : String(err)}`
+				);
+			} finally {
+				activePrompts.delete(promptId);
 			}
-		} catch (err) {
-			vscode.window.showErrorMessage(
-				`Failed to configure "${fullKey}": ${err instanceof Error ? err.message : String(err)}`
-			);
-		} finally {
-			activePrompts.delete(promptId);
 		}
 	}
 
 	const changeSub = vscode.workspace.onDidChangeTextDocument((event) => {
 		const { document, contentChanges } = event;
-		if (!document || document.uri.scheme !== 'file' || contentChanges.length === 0) {
+		if (!isWatchedDocument(document) || contentChanges.length === 0) {
 			return;
 		}
 
-		const filePath = document.uri.fsPath;
-		const ext = path.extname(filePath).toLowerCase();
-		if (!WATCHED_EXTENSIONS.has(ext)) {
-			return;
-		}
-
-		if (path.basename(filePath).toLowerCase() === ENSURE_FILE_NAME) {
-			return;
-		}
-
-		const lastChange = contentChanges[contentChanges.length - 1];
-		const lineNumber = lastChange.range.start.line;
-		const docKey = filePath.toLowerCase();
-
+		const docKey = document.uri.fsPath.toLowerCase();
 		const existingTimer = pendingTimers.get(docKey);
 		if (existingTimer) {
 			clearTimeout(existingTimer);
@@ -279,13 +284,26 @@ function activate(context) {
 
 		const timer = setTimeout(() => {
 			pendingTimers.delete(docKey);
-			checkLine(document, lineNumber);
+			checkDocument(document);
 		}, DEBOUNCE_MS);
 
 		pendingTimers.set(docKey, timer);
 	});
 
-	context.subscriptions.push(changeSub, {
+	const saveSub = vscode.workspace.onDidSaveTextDocument((document) => {
+		if (!isWatchedDocument(document)) {
+			return;
+		}
+		const docKey = document.uri.fsPath.toLowerCase();
+		const existingTimer = pendingTimers.get(docKey);
+		if (existingTimer) {
+			clearTimeout(existingTimer);
+			pendingTimers.delete(docKey);
+		}
+		checkDocument(document);
+	});
+
+	context.subscriptions.push(changeSub, saveSub, {
 		dispose() {
 			for (const timer of pendingTimers.values()) {
 				clearTimeout(timer);
