@@ -14,6 +14,7 @@ const {
 	patchProgramCsContent,
 	patchCsprojContent,
 	patchAppSettingsContent,
+	patchEnsureAppsettingConfiguredContent,
 	scaffoldProject
 } = require('../scaffolder');
 
@@ -35,7 +36,7 @@ test('patchProgramCsContent creates minimal Program.cs when missing', () => {
 	assert.match(result.content, /builder\.Services\.AddHttpClient\(\);/);
 	assert.match(result.content, /builder\.Services\.AddSingleton<BaseEmailService, TestEmailService>\(\);/);
 	assert.match(result.content, /builder\.Services\.AddSingleton<IDiscordService, TestDiscordService>\(\);/);
-	assert.match(result.content, /SetupServices_AddAkka\(builder\);/);
+	assert.match(result.content, /builder\.AddAkka\(\);/);
 	assert.match(result.content, /var app = builder\.Build\(\);/);
 	assert.match(result.content, /app\.Run\(\);/);
 });
@@ -57,7 +58,7 @@ test('patchProgramCsContent inserts missing DI registrations after CreateBuilder
 	const httpIdx = result.content.indexOf('builder.Services.AddHttpClient();');
 	const emailIdx = result.content.indexOf('builder.Services.AddSingleton<BaseEmailService, TestEmailService>();');
 	const discordIdx = result.content.indexOf('builder.Services.AddSingleton<IDiscordService, TestDiscordService>();');
-	const akkaIdx = result.content.indexOf('SetupServices_AddAkka(builder);');
+	const akkaIdx = result.content.indexOf('builder.AddAkka();');
 	const buildIdx = result.content.indexOf('var app = builder.Build();');
 
 	assert.ok(createIdx >= 0 && createIdx < httpIdx && httpIdx < emailIdx && emailIdx < discordIdx && discordIdx < akkaIdx && akkaIdx < buildIdx);
@@ -73,7 +74,7 @@ test('patchProgramCsContent respects custom implementations already registered',
 		'var builder = WebApplication.CreateBuilder(args);',
 		'builder.Services.AddHttpClient<IDiscordService, DiscordService>();',
 		'builder.Services.AddSingleton<BaseEmailService, PostalEmailService>();',
-		'SetupServices_AddAkka(builder);',
+		'builder.AddAkka();',
 		'var app = builder.Build();',
 		'app.Run();'
 	].join('\n');
@@ -124,6 +125,8 @@ test('patchAppSettingsContent creates and updates appsettings.json without overw
 	assert.equal(created.changed, true);
 	const createdObj = JSON.parse(created.content);
 	assert.equal(createdObj.UseDiscord, 'false');
+	assert.equal(createdObj.UseSendgrid, 'false');
+	assert.equal(createdObj.UsePostal, 'false');
 	assert.equal(createdObj.DefaultFromEmail, 'from@example.com');
 	assert.equal(createdObj.DefaultToAdminEmail, 'to@example.com');
 	assert.deepEqual(createdObj.SendGrid, { ApiKey: '' });
@@ -199,6 +202,76 @@ test('scaffoldProject skips helper files if same filename already exists elsewhe
 		assert.equal(result.addedHelperFiles.includes('Static Class/Configuration/GetStringOrThrow.cs'), false);
 		assert.equal(result.addedHelperFiles.includes('Static Class/LoggingAdapterExtensions.cs'), true);
 		assert.equal(result.csprojStatus, 'created');
+		assert.equal(result.ensureAppsettingStatus, 'unchanged');
+	} finally {
+		await fs.promises.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('patchEnsureAppsettingConfiguredContent adds Discord, SendGrid, and Postal checks before missingConfig check and is idempotent', () => {
+	const input = [
+		'static partial class StaticMethods',
+		'{',
+		'\tpublic static void EnsureAppsettingConfigured(this IConfiguration configuration)',
+		'\t{',
+		'\t\tRequireString("AllowedHosts");',
+		'',
+		'\t\tif(missingConfig.Count > 0)',
+		'\t\t{',
+		'\t\t\tthrow new Exception();',
+		'\t\t}',
+		'\t}',
+		'}'
+	].join('\r\n');
+
+	const first = patchEnsureAppsettingConfiguredContent(input);
+	assert.equal(first.changed, true);
+	assert.match(first.content, /RequireString\("UseDiscord"\);/);
+	assert.match(first.content, /RequireString\("DefaultFromEmail"\);/);
+	assert.match(first.content, /RequireString\("DefaultToAdminEmail"\);/);
+	assert.match(first.content, /RequireString\("SendGrid:ApiKey"\);/);
+	assert.match(first.content, /RequireString\("Postal:Url"\);/);
+	assert.match(first.content, /RequireString\("Postal:Port"\);/);
+	assert.ok(first.content.indexOf('RequireString("Postal:Port");') < first.content.indexOf('if(missingConfig.Count > 0)'));
+
+	const second = patchEnsureAppsettingConfiguredContent(first.content);
+	assert.equal(second.changed, false);
+	assert.equal(second.content, first.content);
+});
+
+test('scaffoldProject detects and updates EnsureAppsettingConfigured.cs when present', async () => {
+	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'discord-email-ensure-'));
+	try {
+		const staticDir = path.join(tmpDir, 'Static Class');
+		await fs.promises.mkdir(staticDir, { recursive: true });
+		const ensurePath = path.join(staticDir, 'EnsureAppsettingConfigured.cs');
+		await fs.promises.writeFile(
+			ensurePath,
+			[
+				'static partial class StaticMethods',
+				'{',
+				'\tpublic static void EnsureAppsettingConfigured(this IConfiguration configuration)',
+				'\t{',
+				'\t\tRequireString("AllowedHosts");',
+				'',
+				'\t\tif(missingConfig.Count > 0)',
+				'\t\t{',
+				'\t\t}',
+				'\t}',
+				'}'
+			].join('\n'),
+			'utf8'
+		);
+
+		const first = await scaffoldProject(tmpDir, TEMPLATES_DIR);
+		assert.equal(first.ensureAppsettingStatus, 'updated');
+		const updatedContent = await fs.promises.readFile(ensurePath, 'utf8');
+		assert.match(updatedContent, /RequireString\("UseDiscord"\);/);
+		assert.match(updatedContent, /RequireString\("SendGrid:ApiKey"\);/);
+		assert.match(updatedContent, /RequireString\("Postal:Url"\);/);
+
+		const second = await scaffoldProject(tmpDir, TEMPLATES_DIR);
+		assert.equal(second.ensureAppsettingStatus, 'unchanged');
 	} finally {
 		await fs.promises.rm(tmpDir, { recursive: true, force: true });
 	}

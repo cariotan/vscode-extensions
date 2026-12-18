@@ -2,7 +2,7 @@ using Akka.Configuration;
 
 static partial class StaticMethods
 {
-	public static void SetupServices_AddAkka(WebApplicationBuilder builder)
+	public static void AddAkka(this WebApplicationBuilder builder)
 	{
 		builder.Services.AddAkka(nameof(ActorSystem), x =>
 		{

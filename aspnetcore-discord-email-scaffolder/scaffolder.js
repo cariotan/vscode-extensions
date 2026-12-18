@@ -22,7 +22,7 @@ const HELPER_FILES = [
 	'Static Class/Js.cs',
 	'Static Class/LoggerExtensions.cs',
 	'Static Class/LoggingAdapterExtensions.cs',
-	'Static Class/SetupServices/SetupServices_AddAkka.cs',
+	'Static Class/SetupServices/AddAkka.cs',
 	'Static Class/Tell.cs'
 ];
 
@@ -163,7 +163,7 @@ function patchProgramCsContent(existingContent) {
 			'builder.Services.AddHttpClient();',
 			'builder.Services.AddSingleton<BaseEmailService, TestEmailService>();',
 			'builder.Services.AddSingleton<IDiscordService, TestDiscordService>();',
-			'SetupServices_AddAkka(builder);',
+			'builder.AddAkka();',
 			'',
 			'var app = builder.Build();',
 			'',
@@ -211,7 +211,7 @@ function patchProgramCsContent(existingContent) {
 		missingLines.push(`${builderVar}.Services.AddSingleton<IDiscordService, TestDiscordService>();`);
 	}
 	if (needsAkka) {
-		missingLines.push(`SetupServices_AddAkka(${builderVar});`);
+		missingLines.push(`${builderVar}.AddAkka();`);
 	}
 
 	if (missingLines.length === 0) {
@@ -363,6 +363,8 @@ function patchCsprojContent(existingContent) {
 function patchAppSettingsContent(existingContent) {
 	const defaults = {
 		UseDiscord: 'false',
+		UseSendgrid: 'false',
+		UsePostal: 'false',
 		DefaultFromEmail: 'from@example.com',
 		DefaultToAdminEmail: 'to@example.com',
 		SendGrid: {
@@ -409,6 +411,124 @@ function patchAppSettingsContent(existingContent) {
 	const indentUnit = detectIndentUnit(existingContent);
 	const serialized = JSON.stringify(parsed, null, indentUnit).replace(/\n/g, eol);
 	return { content: serialized, changed: true };
+}
+
+/**
+ * Finds EnsureAppsettingConfigured.cs (or EnsureSettingConfigured.cs) anywhere under projectDir,
+ * skipping build/vendor folders.
+ * @param {string} projectDir
+ * @returns {Promise<string | null>}
+ */
+async function findEnsureAppsettingConfiguredFile(projectDir) {
+	const targetNames = new Set(['ensureappsettingconfigured.cs', 'ensuresettingconfigured.cs']);
+	/** @type {string[]} */
+	const stack = [projectDir];
+
+	while (stack.length > 0) {
+		const current = stack.pop();
+		let entries;
+		try {
+			entries = await fs.promises.readdir(current, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+
+		for (const entry of entries) {
+			if (entry.isDirectory()) {
+				if (!IGNORED_DIRS.has(entry.name.toLowerCase())) {
+					stack.push(path.join(current, entry.name));
+				}
+			} else if (entry.isFile() && targetNames.has(entry.name.toLowerCase())) {
+				return path.join(current, entry.name);
+			}
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Inserts Discord, SendGrid, and Postal config checks into an existing EnsureAppsettingConfigured.cs
+ * right before `if(missingConfig.Count > 0)`, skipping any blocks already present.
+ * @param {string} existingContent
+ * @returns {{ content: string, changed: boolean }}
+ */
+function patchEnsureAppsettingConfiguredContent(existingContent) {
+	if (!existingContent || typeof existingContent !== 'string') {
+		return { content: existingContent, changed: false };
+	}
+
+	const anchorMatch = existingContent.match(/^([ \t]*)if\s*\(\s*missingConfig\.Count\s*>\s*0\s*\)/m);
+	if (!anchorMatch) {
+		return { content: existingContent, changed: false };
+	}
+
+	const eol = detectEol(existingContent);
+	const indentUnit = detectIndentUnit(existingContent);
+	const baseIndent = anchorMatch[1];
+	const innerIndent = baseIndent + indentUnit;
+
+	const needsDiscord = !/"UseDiscord"/.test(existingContent);
+	const needsSendGrid = !/"SendGrid:ApiKey"/.test(existingContent);
+	const needsPostal = !/"Postal:Url"/.test(existingContent);
+
+	/** @type {string[]} */
+	const blocks = [];
+
+	if (needsDiscord) {
+		blocks.push(
+			[
+				`${baseIndent}RequireString("UseDiscord");`,
+				`${baseIndent}if(configuration.GetValue<string>("UseDiscord", "false") == "true")`,
+				`${baseIndent}{`,
+				`${innerIndent}RequireString("DefaultFromEmail");`,
+				`${innerIndent}RequireString("DefaultToAdminEmail");`,
+				`${baseIndent}}`
+			].join(eol)
+		);
+	}
+
+	if (needsSendGrid) {
+		blocks.push(
+			[
+				`${baseIndent}if(configuration.GetValue<string>("UseSendgrid", "false") == "true")`,
+				`${baseIndent}{`,
+				`${innerIndent}RequireString("SendGrid:ApiKey");`,
+				`${innerIndent}RequireString("DefaultFromEmail");`,
+				`${baseIndent}}`
+			].join(eol)
+		);
+	}
+
+	if (needsPostal) {
+		blocks.push(
+			[
+				`${baseIndent}if(configuration.GetValue<string>("UsePostal", "false") == "true")`,
+				`${baseIndent}{`,
+				`${innerIndent}RequireString("Postal:Url");`,
+				`${innerIndent}RequireString("Postal:Username");`,
+				`${innerIndent}RequireString("Postal:Password");`,
+				`${innerIndent}RequireString("Postal:Port");`,
+				`${baseIndent}}`
+			].join(eol)
+		);
+	}
+
+	if (blocks.length === 0) {
+		return { content: existingContent, changed: false };
+	}
+
+	const idx = anchorMatch.index;
+	const before = existingContent.slice(0, idx);
+	const after = existingContent.slice(idx);
+	const needsLeadingBlank = before.length > 0 && !/\r?\n[ \t]*\r?\n$/.test(before);
+	const separator = before.length === 0 ? '' : needsLeadingBlank ? eol : '';
+	const insertion = blocks.join(`${eol}${eol}`);
+
+	return {
+		content: `${before}${separator}${insertion}${eol}${eol}${after}`,
+		changed: true
+	};
 }
 
 /**
@@ -511,6 +631,18 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath) {
 		appSettingsStatus = appSettingsExists ? 'updated' : 'created';
 	}
 
+	/** @type {'updated' | 'unchanged'} */
+	let ensureAppsettingStatus = 'unchanged';
+	const ensureAppsettingPath = await findEnsureAppsettingConfiguredFile(projectDir);
+	if (ensureAppsettingPath) {
+		const existingEnsure = await fs.promises.readFile(ensureAppsettingPath, 'utf8');
+		const patchedEnsure = patchEnsureAppsettingConfiguredContent(existingEnsure);
+		if (patchedEnsure.changed) {
+			await fs.promises.writeFile(ensureAppsettingPath, patchedEnsure.content, 'utf8');
+			ensureAppsettingStatus = 'updated';
+		}
+	}
+
 	return {
 		addedServiceFiles: missingServices,
 		addedActorFiles: missingActors,
@@ -519,7 +651,8 @@ async function scaffoldProject(projectDir, templatesDir, csprojPath) {
 		addedPackages,
 		csprojStatus,
 		programCsStatus,
-		appSettingsStatus
+		appSettingsStatus,
+		ensureAppsettingStatus
 	};
 }
 
@@ -532,8 +665,10 @@ module.exports = {
 	isWebSdkCsproj,
 	getMissingServiceFiles,
 	getMissingFiles,
+	findEnsureAppsettingConfiguredFile,
 	patchProgramCsContent,
 	patchCsprojContent,
 	patchAppSettingsContent,
+	patchEnsureAppsettingConfiguredContent,
 	scaffoldProject
 };

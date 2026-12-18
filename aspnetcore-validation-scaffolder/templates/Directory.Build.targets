@@ -22,6 +22,7 @@
 		<Using Include="System.Security.Cryptography" />
 		<Using Include="System.Text.Json.JsonSerializer" Alias="JsonSerializer" />
 		<Using Include="System.Text.Json.JsonException" Alias="JsonException" />
+		<Using Include="System.ArgumentNullException" Static="true" />
 	</ItemGroup>
 
 	<!-- Conditionally added based on resolved assemblies -->
@@ -31,6 +32,7 @@
 			<_OptionalUsing Include="System.IdentityModel.Tokens.Jwt" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'System.IdentityModel.Tokens.Jwt'))" />
 
 			<!-- ASP.NET Core & EF Core -->
+			<_OptionalUsing Include="AspNetCoreGeneratedDocument" Condition="@(Content->AnyHaveMetadataValue('Extension', '.cshtml'))" />
 			<_OptionalUsing Include="Microsoft.AspNetCore.Authentication.JwtBearer" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.Authentication.JwtBearer'))" />
 			<_OptionalUsing Include="Microsoft.AspNetCore.Authorization" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.Authorization'))" />
 			<_OptionalUsing Include="Microsoft.AspNetCore.DataProtection" Condition="@(ReferencePath->AnyHaveMetadataValue('Filename', 'Microsoft.AspNetCore.DataProtection.Abstractions'))" />

@@ -48,7 +48,8 @@ function activate(context) {
 			result.addedPackages.length === 0 &&
 			result.csprojStatus === 'unchanged' &&
 			result.programCsStatus === 'unchanged' &&
-			result.appSettingsStatus === 'unchanged'
+			result.appSettingsStatus === 'unchanged' &&
+			result.ensureAppsettingStatus === 'unchanged'
 		) {
 			vscode.window.showInformationMessage(
 				`"${projectName}" already has IDiscordService, BaseEmailService, Akka.NET actors, dependencies, and Program.cs wiring.`
@@ -80,6 +81,9 @@ function activate(context) {
 		}
 		if (result.appSettingsStatus !== 'unchanged') {
 			parts.push(`appsettings.json ${result.appSettingsStatus}`);
+		}
+		if (result.ensureAppsettingStatus !== 'unchanged') {
+			parts.push(`EnsureAppsettingConfigured.cs ${result.ensureAppsettingStatus}`);
 		}
 
 		const action = await vscode.window.showInformationMessage(
