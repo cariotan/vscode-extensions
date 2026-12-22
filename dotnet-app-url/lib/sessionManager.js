@@ -75,6 +75,7 @@ class SessionManager extends EventEmitter
 	 *   configUrls?: string[],
 	 *   runtimeUrls?: string[],
 	 *   readyUrls?: string[],
+	 *   status?: 'starting' | 'ready' | 'restarting' | 'waiting',
 	 *   launchUrl?: string | null,
 	 *   urlSource?: string | null
 	 * }} data
@@ -83,6 +84,12 @@ class SessionManager extends EventEmitter
 	{
 		const existing = this._sessions.get(id);
 		const prev = existing || {};
+		const readyUrls = Array.isArray(data.readyUrls) ? [...data.readyUrls] : (prev.readyUrls || []);
+		const hasBeenReady = Boolean(prev.hasBeenReady) || readyUrls.length > 0;
+		const status = readyUrls.length > 0
+			? 'ready'
+			: (data.status || prev.status || (hasBeenReady ? 'restarting' : 'starting'));
+
 		const next = {
 			id,
 			kind: data.kind || prev.kind || 'watch',
@@ -92,7 +99,9 @@ class SessionManager extends EventEmitter
 			pid: data.pid !== undefined ? data.pid : (prev.pid || null),
 			configUrls: Array.isArray(data.configUrls) ? [...data.configUrls] : (prev.configUrls || []),
 			runtimeUrls: Array.isArray(data.runtimeUrls) ? [...data.runtimeUrls] : (prev.runtimeUrls || []),
-			readyUrls: Array.isArray(data.readyUrls) ? [...data.readyUrls] : (prev.readyUrls || []),
+			readyUrls,
+			hasBeenReady,
+			status,
 			launchUrl: data.launchUrl !== undefined ? data.launchUrl : (prev.launchUrl || null),
 			urlSource: data.urlSource !== undefined ? data.urlSource : (prev.urlSource || null),
 			startedAt: prev.startedAt || Date.now()
@@ -104,6 +113,7 @@ class SessionManager extends EventEmitter
 			|| existing.label !== next.label
 			|| existing.projectDir !== next.projectDir
 			|| existing.pid !== next.pid
+			|| existing.status !== next.status
 			|| existing.launchUrl !== next.launchUrl
 			|| existing.urlSource !== next.urlSource
 			|| !arraysEqual(existing.configUrls, next.configUrls)
@@ -162,9 +172,22 @@ class SessionManager extends EventEmitter
 			return;
 		}
 		const nextUrls = Array.isArray(urls) ? Array.from(new Set(urls)) : [];
-		if(!arraysEqual(nextUrls, existing.readyUrls))
+		const nextHasBeenReady = existing.hasBeenReady || nextUrls.length > 0;
+		const nextStatus = nextUrls.length > 0
+			? 'ready'
+			: (existing.status === 'waiting'
+				? 'waiting'
+				: (nextHasBeenReady ? 'restarting' : (existing.status || 'starting')));
+
+		const changed = !arraysEqual(nextUrls, existing.readyUrls)
+			|| existing.status !== nextStatus
+			|| existing.hasBeenReady !== nextHasBeenReady;
+
+		if(changed)
 		{
 			existing.readyUrls = nextUrls;
+			existing.hasBeenReady = nextHasBeenReady;
+			existing.status = nextStatus;
 			this.emit('change');
 		}
 	}
@@ -174,8 +197,9 @@ class SessionManager extends EventEmitter
 	 * Optionally clears runtimeUrls so stale ports are not reused.
 	 * @param {string} id
 	 * @param {boolean} [clearRuntimeUrls=false]
+	 * @param {'starting' | 'restarting' | 'waiting' | null} [nextStatus=null]
 	 */
-	markNotReady(id, clearRuntimeUrls = false)
+	markNotReady(id, clearRuntimeUrls = false, nextStatus = null)
 	{
 		const existing = this._sessions.get(id);
 		if(!existing)
@@ -191,6 +215,12 @@ class SessionManager extends EventEmitter
 		if(clearRuntimeUrls && existing.runtimeUrls.length > 0)
 		{
 			existing.runtimeUrls = [];
+			changed = true;
+		}
+		const targetStatus = nextStatus || (existing.hasBeenReady ? 'restarting' : 'starting');
+		if(existing.status !== targetStatus)
+		{
+			existing.status = targetStatus;
 			changed = true;
 		}
 		if(changed)
@@ -340,8 +370,43 @@ class SessionManager extends EventEmitter
 			.filter((s) => s.readyUrls.length > 0)
 			.map((s) => ({
 				...s,
+				status: 'ready',
 				urls: s.readyUrls.map((u) => appendLaunchPath(u, s.launchUrl))
 			}));
+	}
+
+	/**
+	 * Returns sessions to display in the status bar: ready sessions, restarting/waiting sessions,
+	 * and starting sessions that have at least one candidate URL.
+	 * @returns {Array<any>}
+	 */
+	getDisplaySessions()
+	{
+		return Array.from(this._sessions.values())
+			.filter((s) =>
+			{
+				if(s.readyUrls.length > 0)
+				{
+					return true;
+				}
+				if(s.status === 'restarting' || s.status === 'waiting')
+				{
+					return true;
+				}
+				return s.runtimeUrls.length > 0 || s.configUrls.length > 0;
+			})
+			.map((s) =>
+			{
+				const isReady = s.readyUrls.length > 0;
+				const baseUrls = isReady
+					? s.readyUrls
+					: (s.runtimeUrls.length > 0 ? s.runtimeUrls : s.configUrls);
+				return {
+					...s,
+					status: isReady ? 'ready' : (s.status || 'starting'),
+					urls: baseUrls.map((u) => appendLaunchPath(u, s.launchUrl))
+				};
+			});
 	}
 }
 

@@ -5,9 +5,9 @@ const { isDotnetRunOrWatchCommand, getDotnetCommandKind } = require('./urlParser
 
 /**
  * Lists running `dotnet watch` / `dotnet run` processes on the local machine.
- * Returns { pid, parentPid, kind, commandLine, childCommandLines, childExecutablePaths, listeningPorts }[],
+ * Returns { pid, parentPid, kind, commandLine, childCommandLines, childExecutablePaths, listeningPorts, hasActiveChildren }[],
  * or `null` if process enumeration failed or timed out (so callers do not drop active sessions on transient errors).
- * @returns {Promise<Array<{ pid: number, parentPid: number, kind: string, commandLine: string, childCommandLines: string[], childExecutablePaths: string[], listeningPorts: number[] }> | null>}
+ * @returns {Promise<Array<{ pid: number, parentPid: number, kind: string, commandLine: string, childCommandLines: string[], childExecutablePaths: string[], listeningPorts: number[], hasActiveChildren: boolean }> | null>}
  */
 function findDotnetWatchProcesses()
 {
@@ -75,7 +75,8 @@ function findWindowsDotnetWatchProcesses()
 			"      }",
 			"    }",
 			"  }",
-			"  $appProcs = @($descendants | Where-Object { $_.CommandLine -notmatch '(?i)dotnet-watch\\.dll' -and $_.Name -notmatch '(?i)^(conhost|msbuild|vbcscompiler|csc|git)\\.exe$' })",
+			"  $activeProcs = @($descendants | Where-Object { $_.CommandLine -notmatch '(?i)dotnet-watch\\.dll' -and $_.Name -notmatch '(?i)^(conhost|vbcscompiler|git)\\.exe$' })",
+			"  $appProcs = @($activeProcs | Where-Object { $_.Name -notmatch '(?i)^(msbuild|csc)\\.exe$' })",
 			"  $childCmds = @($appProcs | ForEach-Object { if ($_.CommandLine) { $_.CommandLine } elseif ($_.ExecutablePath) { $_.ExecutablePath } } | Where-Object { $_ })",
 			"  $childExes = @($appProcs | Select-Object -ExpandProperty ExecutablePath | Where-Object { $_ })",
 			"  $portSet = [System.Collections.Generic.HashSet[int]]::new()",
@@ -86,7 +87,7 @@ function findWindowsDotnetWatchProcesses()
 			"    }",
 			"  }",
 			"  $ports = @($portSet)",
-			"  [PSCustomObject]@{ pid = $w.ProcessId; parentPid = $w.ParentProcessId; commandLine = $w.CommandLine; childCommandLines = $childCmds; childExecutablePaths = $childExes; listeningPorts = $ports }",
+			"  [PSCustomObject]@{ pid = $w.ProcessId; parentPid = $w.ParentProcessId; commandLine = $w.CommandLine; childCommandLines = $childCmds; childExecutablePaths = $childExes; listeningPorts = $ports; hasActiveChildren = ($activeProcs.Count -gt 0) }",
 			"}",
 			"@($result) | ConvertTo-Json -Compress -Depth 3"
 		].join('; ');
@@ -121,7 +122,8 @@ function findWindowsDotnetWatchProcesses()
 							commandLine: item.commandLine,
 							childCommandLines: toStringArray(item.childCommandLines),
 							childExecutablePaths: toStringArray(item.childExecutablePaths),
-							listeningPorts: toNumberArray(item.listeningPorts)
+							listeningPorts: toNumberArray(item.listeningPorts),
+							hasActiveChildren: Boolean(item.hasActiveChildren)
 						}));
 					resolve(valid);
 				}
@@ -249,7 +251,8 @@ function findUnixDotnetWatchProcesses()
 						commandLine: proc.commandLine,
 						childCommandLines,
 						childExecutablePaths: [],
-						listeningPorts: []
+						listeningPorts: [],
+						hasActiveChildren: childCommandLines.some((c) => !/vbcscompiler/i.test(c))
 					});
 				}
 				resolve(results);

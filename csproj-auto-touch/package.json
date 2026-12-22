@@ -2,7 +2,7 @@
  "name": "csproj-auto-touch",
  "displayName": "CSProject Auto-Touch",
  "description": "Touches the nearest .csproj timestamp when .cs or .cshtml files are created, deleted, or renamed so Roslyn picks them up automatically.",
- "version": "0.1.1",
+ "version": "0.1.2",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "scripts": {

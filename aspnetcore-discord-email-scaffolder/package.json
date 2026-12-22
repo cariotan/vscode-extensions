@@ -2,7 +2,7 @@
  "name": "aspnetcore-discord-email-scaffolder",
  "displayName": "ASP.NET Core Discord & Email Scaffolder",
  "description": "Scaffolds IDiscordService, BaseEmailService, Akka.NET Discord/Email actors (Brain, DiscordActor, EmailActor, DeadLetterActor), helper dependencies, NuGet packages, appsettings keys, and Program.cs DI wiring into Microsoft.NET.Sdk.Web projects.",
- "version": "1.0.4",
+ "version": "1.0.5",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {

@@ -10,6 +10,9 @@ const {
 	splitApplicationUrls,
 	extractListeningUrlsFromOutput,
 	extractProjectHintFromWatchOutput,
+	isDotnetWatchRestartingOutput,
+	isDotnetWatchWaitingOutput,
+	isDotnetWatchResumingOutput,
 	consumeCompleteLines,
 	getDotnetCommandKind,
 	isDotnetWatchCommand,
@@ -209,4 +212,26 @@ test('resolveUrlsFromLaunchSettings supports DOTNET_URLS and launchUrl', () =>
 		profileName: 'api',
 		launchUrl: 'swagger'
 	});
+});
+
+test('isDotnetWatchRestartingOutput detects watch restart lines and ignores wait-for-edit prompts', () =>
+{
+	assert.equal(isDotnetWatchRestartingOutput('dotnet watch ⏳ Restarting...'), true);
+	assert.equal(isDotnetWatchRestartingOutput('\x1b[33mdotnet watch\x1b[39m 🔄 Restarting application...'), true);
+	assert.equal(isDotnetWatchRestartingOutput('dotnet watch ⏳ Waiting for a file to change before restarting dotnet...'), false);
+	assert.equal(isDotnetWatchRestartingOutput('dotnet watch 🔥 Hot reload of changes succeeded.'), false);
+});
+
+test('isDotnetWatchWaitingOutput and isDotnetWatchResumingOutput detect error-wait and resume lines', () =>
+{
+	assert.equal(isDotnetWatchWaitingOutput('dotnet watch ⏳ Waiting for a file to change before restarting dotnet...'), true);
+	assert.equal(isDotnetWatchWaitingOutput('\x1b[33mWaiting for a file to change before restarting\x1b[39m'), true);
+	assert.equal(isDotnetWatchWaitingOutput('dotnet\x1b[Cwatch\x1b[2CWaiting\x1b[Cfor\x1b[Ca\x1b[Cfile\x1b[Cto\x1b[Cchange\x1b[Cbefore\x1b[Crestarting'), true);
+	assert.equal(isDotnetWatchWaitingOutput('dotnet watch ⏳ Restarting...'), false);
+
+	assert.equal(isDotnetWatchResumingOutput('dotnet watch ⌚ File changed: Program.cs'), true);
+	assert.equal(isDotnetWatchResumingOutput('dotnet watch ⌚ File updated: .\\Pages\\Login.cshtml'), true);
+	assert.equal(isDotnetWatchResumingOutput('dotnet watch 🔨 Building MyApp.csproj ...'), true);
+	assert.equal(isDotnetWatchResumingOutput('dotnet watch 🚀 Started'), true);
+	assert.equal(isDotnetWatchResumingOutput('dotnet watch ⏳ Waiting for a file to change before restarting dotnet...'), false);
 });

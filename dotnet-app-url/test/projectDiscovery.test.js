@@ -160,8 +160,75 @@ test('SessionManager only exposes sessions in getReadySessions after URLs are co
 	assert.equal(mgr.getReadySessions().length, 1);
 	assert.deepEqual(mgr.getReadySessions()[0].urls, ['https://localhost:7000/swagger']);
 
-	// Mark not ready on rebuild/restart -> hidden again
+	// Mark not ready on rebuild/restart -> hidden from ready list, transitions to restarting
 	mgr.markNotReady('debug:1', true);
 	assert.equal(changeCount, 3);
 	assert.equal(mgr.getReadySessions().length, 0);
+	assert.equal(mgr.getDisplaySessions().length, 1);
+	assert.equal(mgr.getDisplaySessions()[0].status, 'restarting');
+});
+
+test('SessionManager tracks starting, ready, and restarting states for status bar display', () =>
+{
+	const mgr = new SessionManager();
+
+	// Console app with no candidate URLs should not appear in status bar
+	mgr.upsertSession('shell:console', {
+		kind: 'run',
+		source: 'shell',
+		label: 'ConsoleApp',
+		configUrls: []
+	});
+	assert.equal(mgr.getDisplaySessions().length, 0);
+
+	// Web app with configUrls starts in 'starting' state
+	mgr.upsertSession('shell:web', {
+		kind: 'watch',
+		source: 'shell',
+		label: 'WebApp',
+		configUrls: ['https://localhost:7001'],
+		launchUrl: 'swagger'
+	});
+	let displayed = mgr.getDisplaySessions();
+	assert.equal(displayed.length, 1);
+	assert.equal(displayed[0].id, 'shell:web');
+	assert.equal(displayed[0].status, 'starting');
+	assert.deepEqual(displayed[0].urls, ['https://localhost:7001/swagger']);
+
+	// Becomes ready once probe succeeds
+	mgr.setReadyUrls('shell:web', ['https://localhost:7001']);
+	displayed = mgr.getDisplaySessions();
+	assert.equal(displayed[0].status, 'ready');
+
+	// Probe dropping to empty after having been ready transitions to 'restarting'
+	mgr.setReadyUrls('shell:web', []);
+	displayed = mgr.getDisplaySessions();
+	assert.equal(displayed.length, 1);
+	assert.equal(displayed[0].status, 'restarting');
+
+	// Explicit restart on a session without configUrls still shows as restarting
+	mgr.upsertSession('shell:runtimeOnly', {
+		kind: 'watch',
+		source: 'shell',
+		label: 'RuntimeWeb',
+		configUrls: []
+	});
+	mgr.addRuntimeUrls('shell:runtimeOnly', ['http://localhost:5000'], false);
+	mgr.setReadyUrls('shell:runtimeOnly', ['http://localhost:5000']);
+	mgr.markNotReady('shell:runtimeOnly', true, 'restarting');
+	displayed = mgr.getDisplaySessions();
+	const runtimeSession = displayed.find((s) => s.id === 'shell:runtimeOnly');
+	assert.ok(runtimeSession);
+	assert.equal(runtimeSession.status, 'restarting');
+	assert.deepEqual(runtimeSession.urls, []);
+
+	// Waiting for file change preserves 'waiting' even if readiness probe returns []
+	mgr.markNotReady('shell:web', true, 'waiting');
+	assert.equal(mgr.getDisplaySessions().find((s) => s.id === 'shell:web').status, 'waiting');
+	mgr.setReadyUrls('shell:web', []);
+	assert.equal(mgr.getDisplaySessions().find((s) => s.id === 'shell:web').status, 'waiting');
+
+	// Resuming back to ready works cleanly
+	mgr.setReadyUrls('shell:web', ['https://localhost:7001']);
+	assert.equal(mgr.getDisplaySessions().find((s) => s.id === 'shell:web').status, 'ready');
 });

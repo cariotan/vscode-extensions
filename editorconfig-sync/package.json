@@ -2,7 +2,7 @@
  "name": "editorconfig-sync",
  "displayName": "EditorConfig Sync",
  "description": "Detects missing .editorconfig files or missing default properties and offers to create or merge them.",
- "version": "1.0.1",
+ "version": "1.0.2",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {

@@ -2,7 +2,7 @@
  "name": "quick-default-profile",
  "displayName": "Quick Default Profile Manager",
  "description": "Instantly exports and imports the Default profile to/from a pre-configured path with zero prompts.",
- "version": "1.1.1",
+ "version": "1.1.2",
  "publisher": "by-the-grace-of-god",
  "author": "By The Grace Of God",
  "engines": {

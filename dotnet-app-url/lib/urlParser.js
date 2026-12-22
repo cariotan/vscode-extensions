@@ -11,8 +11,11 @@ function stripAnsi(text)
 	{
 		return '';
 	}
+	// Preserve word boundaries when ConPTY emits CSI cursor-forward (e.g. \x1b[C or \x1b[2C) instead of spaces.
 	// eslint-disable-next-line no-control-regex
-	return text.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g, '');
+	const withSpaces = text.replace(/\x1B\[(\d*)C/g, (_, count) => ' '.repeat(Math.max(1, Number(count) || 1)));
+	// eslint-disable-next-line no-control-regex
+	return withSpaces.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g, '');
 }
 
 /**
@@ -642,6 +645,62 @@ function extractProjectHintFromWatchOutput(text)
 }
 
 /**
+ * Detects whether a `dotnet watch` output line indicates the app is actively restarting.
+ * Excludes build-failure prompts like "Waiting for a file to change before restarting".
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isDotnetWatchRestartingOutput(text)
+{
+	const clean = stripAnsi(text);
+	if(!clean)
+	{
+		return false;
+	}
+	if(/waiting for a file to change/i.test(clean))
+	{
+		return false;
+	}
+	return /dotnet watch\b[^\r\n]*\brestarting\b/i.test(clean);
+}
+
+/**
+ * Detects whether a `dotnet watch` output line indicates it is paused waiting for a file change
+ * (typically after a build or runtime error).
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isDotnetWatchWaitingOutput(text)
+{
+	const clean = stripAnsi(text);
+	if(!clean)
+	{
+		return false;
+	}
+	return /waiting for a file to change/i.test(clean);
+}
+
+/**
+ * Detects whether a `dotnet watch` output line indicates a rebuild/restart has resumed
+ * after waiting for a file change.
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isDotnetWatchResumingOutput(text)
+{
+	const clean = stripAnsi(text);
+	if(!clean)
+	{
+		return false;
+	}
+	if(/waiting for a file to change/i.test(clean))
+	{
+		return false;
+	}
+	return /dotnet watch\b[^\r\n]*\b(?:file changed|file updated|building|started|launched)\b/i.test(clean);
+}
+
+/**
  * Checks whether a VS Code debug configuration type is a C# / .NET debugger.
  * @param {string} type
  * @returns {boolean}
@@ -664,6 +723,9 @@ module.exports = {
 	splitApplicationUrls,
 	extractListeningUrlsFromOutput,
 	extractProjectHintFromWatchOutput,
+	isDotnetWatchRestartingOutput,
+	isDotnetWatchWaitingOutput,
+	isDotnetWatchResumingOutput,
 	consumeCompleteLines,
 	tokenizeCommandLine,
 	getDotnetCommandKind,
