@@ -38,7 +38,12 @@ const fs = require('fs')
 
 const MODE_TITLES = {
 	filesAndSymbols: '🔵 Search: Files & Symbols',
-	text: '🟠 Search: Text'
+	text: '🟠 Search: Text',
+	newFile: '🟢 New File',
+	newFileCurrentOrRoot: '🟢 New File: Current Folder or Root',
+	newFileCurrent: '🟢 New File: Current Folder',
+	newFileRoot: '🟢 New File: Workspace Root',
+	newFileMatch: '🟢 New File: Match Folder or Root'
 }
 
 const SYMBOL_KIND_MAP = {
@@ -450,12 +455,202 @@ async function fallbackTextSearch(filesData, query, maxResults = 100)
 	return results
 }
 
+function getWorkspaceFolder(activeUri)
+{
+	if(activeUri)
+	{
+		const folder = vscode.workspace.getWorkspaceFolder(activeUri)
+		if(folder)
+		{
+			return folder
+		}
+	}
+
+	if(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
+	{
+		return vscode.workspace.workspaceFolders[0]
+	}
+
+	return null
+}
+
+async function collectDirectories(rootDir, excludeMatchers)
+{
+	const dirs = []
+
+	async function walk(currentDir, relPath)
+	{
+		let entries
+		try
+		{
+			entries = await fs.promises.readdir(currentDir, { withFileTypes: true })
+		}
+		catch
+		{
+			return
+		}
+
+		const subWalks = []
+		for(const entry of entries)
+		{
+			if(!entry.isDirectory())
+			{
+				continue
+			}
+
+			const nextRel = relPath ? `${relPath}/${entry.name}` : entry.name
+			if(isExcludedPath(nextRel, excludeMatchers, false))
+			{
+				continue
+			}
+
+			dirs.push(nextRel)
+			subWalks.push(walk(path.join(currentDir, entry.name), nextRel))
+		}
+
+		if(subWalks.length > 0)
+		{
+			await Promise.all(subWalks)
+		}
+	}
+
+	await walk(rootDir, '')
+	return dirs
+}
+
+function extractDirectoriesFromFiles(filesData, rootPath)
+{
+	const seen = new Set()
+	const normalizedRoot = path.resolve(rootPath)
+	const rootPrefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`
+	const lowerRootPrefix = process.platform === 'win32' ? rootPrefix.toLowerCase() : rootPrefix
+
+	for(let i = 0; i < filesData.length; i++)
+	{
+		const fsPath = filesData[i].fsPath
+		const comparePath = process.platform === 'win32' ? fsPath.toLowerCase() : fsPath
+		if(!comparePath.startsWith(lowerRootPrefix))
+		{
+			continue
+		}
+
+		const rel = fsPath.slice(rootPrefix.length).replace(/\\/g, '/')
+		let slashIdx = rel.lastIndexOf('/')
+		while(slashIdx > 0)
+		{
+			const dir = rel.slice(0, slashIdx)
+			if(seen.has(dir)) break
+			seen.add(dir)
+			slashIdx = dir.lastIndexOf('/')
+		}
+	}
+
+	return Array.from(seen)
+}
+
+function findMatchingDirectoriesFromList(dirs, dirQuery)
+{
+	const rawQuerySegments = dirQuery.split('/').filter(Boolean)
+	if(rawQuerySegments.length === 0)
+	{
+		return []
+	}
+
+	const lowerQuerySegments = rawQuerySegments.map(segment => segment.toLowerCase())
+	const bestByPath = new Map()
+
+	for(let i = 0; i < dirs.length; i++)
+	{
+		const match = matchDirectory(dirs[i], rawQuerySegments, lowerQuerySegments)
+		if(match)
+		{
+			const key = match.relDir.toLowerCase()
+			const existing = bestByPath.get(key)
+			if(!existing || match.matchedSegments > existing.matchedSegments)
+			{
+				bestByPath.set(key, match)
+			}
+		}
+	}
+
+	return Array.from(bestByPath.values())
+		.sort((a, b) => b.matchedSegments - a.matchedSegments || a.relDir.length - b.relDir.length || a.relDir.localeCompare(b.relDir))
+		.map(match => match.relDir)
+}
+
+function matchDirectory(relDir, rawQuerySegments, lowerQuerySegments)
+{
+	const dirSegments = relDir.toLowerCase().split('/')
+	const maxK = Math.min(dirSegments.length, lowerQuerySegments.length)
+
+	for(let k = maxK; k >= 1; k--)
+	{
+		const tail = dirSegments.slice(-k)
+		const isFullQuery = k === lowerQuerySegments.length
+
+		let matched = true
+		for(let i = 0; i < k; i++)
+		{
+			if(isFullQuery && i === k - 1)
+			{
+				if(!tail[i].startsWith(lowerQuerySegments[i]))
+				{
+					matched = false
+					break
+				}
+			}
+			else if(tail[i] !== lowerQuerySegments[i])
+			{
+				matched = false
+				break
+			}
+		}
+
+		if(matched)
+		{
+			const remaining = rawQuerySegments.slice(k)
+			const candidateDir = remaining.length > 0
+				? `${relDir}/${remaining.join('/')}`
+				: relDir
+
+			return {
+				relDir: candidateDir,
+				matchedSegments: k
+			}
+		}
+	}
+
+	return null
+}
+
+async function createAndOpen(targetPath, isDirOnly)
+{
+	if(isDirOnly)
+	{
+		await fs.promises.mkdir(targetPath, { recursive: true })
+		vscode.window.showInformationMessage(`Created folder: ${targetPath}`)
+		return
+	}
+
+	await fs.promises.mkdir(path.dirname(targetPath), { recursive: true })
+
+	if(!fs.existsSync(targetPath))
+	{
+		await fs.promises.writeFile(targetPath, '', 'utf8')
+	}
+
+	const doc = await vscode.workspace.openTextDocument(targetPath)
+	await vscode.window.showTextDocument(doc)
+}
+
 function activate(context)
 {
 	let cachedFilesMap = new Map()
 	let cachedFilesData = []
+	let cachedDirsByRoot = new Map()
 	let rgPath = null
 	let isIndexing = false
+	let isIndexingDirs = false
 	let backgroundInitialized = false
 	let activeQuickPickRefresh = null
 
@@ -622,6 +817,87 @@ function activate(context)
 		}
 	}
 
+	function addDirectoryPathToCache(rootPath, fullDirPath)
+	{
+		const dirs = cachedDirsByRoot.get(rootPath)
+		if(!dirs) return
+		const rel = path.relative(rootPath, fullDirPath).replace(/\\/g, '/')
+		if(!rel || rel.startsWith('..') || path.isAbsolute(rel)) return
+
+		const existing = new Set(dirs)
+		const segments = rel.split('/').filter(Boolean)
+		let current = ''
+		let added = false
+		for(let i = 0; i < segments.length; i++)
+		{
+			current = current ? `${current}/${segments[i]}` : segments[i]
+			if(!existing.has(current))
+			{
+				existing.add(current)
+				dirs.push(current)
+				added = true
+			}
+		}
+		if(added)
+		{
+			notifyActiveQuickPick()
+		}
+	}
+
+	function getDirectoriesForRoot(rootPath)
+	{
+		if(!rootPath) return []
+		if(cachedDirsByRoot.has(rootPath))
+		{
+			return cachedDirsByRoot.get(rootPath)
+		}
+		return extractDirectoriesFromFiles(cachedFilesData, rootPath)
+	}
+
+	async function refreshDirectories()
+	{
+		const folders = vscode.workspace.workspaceFolders
+		if(!folders || folders.length === 0)
+		{
+			cachedDirsByRoot = new Map()
+			return
+		}
+
+		isIndexingDirs = true
+		const config = vscode.workspace.getConfiguration('customSearch')
+		const excludePatterns = config.get('excludePatterns', [])
+		const excludeMatchers = compileExcludeMatchers(excludePatterns)
+
+		try
+		{
+			const results = await Promise.all(
+				folders
+					.filter(f => f.uri.scheme === 'file')
+					.map(async folder =>
+					{
+						const rootPath = folder.uri.fsPath
+						const dirs = await collectDirectories(rootPath, excludeMatchers)
+						return [rootPath, dirs]
+					})
+			)
+			const nextMap = new Map()
+			for(const [rootPath, dirs] of results)
+			{
+				nextMap.set(rootPath, dirs)
+			}
+			cachedDirsByRoot = nextMap
+		}
+		catch(err)
+		{
+			console.error('[CustomSearch] Directory scan error:', err)
+		}
+		finally
+		{
+			isIndexingDirs = false
+			notifyActiveQuickPick()
+		}
+	}
+
 	function initBackground()
 	{
 		if(backgroundInitialized) return
@@ -630,6 +906,7 @@ function activate(context)
 		// Hydrate warm cache from disk immediately, then refresh in parallel
 		hydrateFromDiskCache()
 		refreshFiles()
+		refreshDirectories()
 
 		const watcher = vscode.workspace.createFileSystemWatcher('**/*')
 		watcher.onDidCreate(uri =>
@@ -651,6 +928,12 @@ function activate(context)
 				cachedFilesMap.set(uri.fsPath, entry)
 				cachedFilesData.push(entry)
 			}
+
+			const folder = vscode.workspace.getWorkspaceFolder(uri)
+			if(folder && folder.uri.scheme === 'file')
+			{
+				addDirectoryPathToCache(folder.uri.fsPath, path.dirname(uri.fsPath))
+			}
 		})
 		watcher.onDidDelete(uri =>
 		{
@@ -665,6 +948,10 @@ function activate(context)
 			if(e.affectsConfiguration('customSearch.excludePatterns') || e.affectsConfiguration('customSearch.excludeAutoGenerated'))
 			{
 				refreshFiles()
+			}
+			if(e.affectsConfiguration('customSearch.excludePatterns'))
+			{
+				refreshDirectories()
 			}
 		})
 
@@ -702,6 +989,241 @@ function activate(context)
 		let symbolSearchInFlight = false
 		let currentRgProcess = null
 		let lastFileItems = [] // Stores the last non-empty file search results
+
+		const activeEditor = vscode.window.activeTextEditor
+		const activeUri = activeEditor ? activeEditor.document.uri : null
+		const activeDir = activeUri && activeUri.scheme === 'file' ? path.dirname(activeUri.fsPath) : null
+		const workspaceFolder = getWorkspaceFolder(activeUri)
+		const workspaceRoot = workspaceFolder ? workspaceFolder.uri.fsPath : null
+
+		function parseNewFileQuery(rawValue)
+		{
+			const trimmed = (rawValue || '').trim()
+			const withoutTrailing = trimmed.endsWith('$')
+				? trimmed.replace(/\$+$/, '').trimEnd()
+				: trimmed
+			return withoutTrailing.replace(/^\/+/, '')
+		}
+
+		function buildNewFileItems(cleaned)
+		{
+			if(!cleaned || (!workspaceRoot && !activeDir))
+			{
+				return []
+			}
+
+			// 1. Plain filename (no '/') -> relative to current file + workspace root
+			if(!cleaned.includes('/'))
+			{
+				const items = []
+				const sameAsRoot = Boolean(
+					activeDir && workspaceRoot &&
+					path.resolve(activeDir).toLowerCase() === path.resolve(workspaceRoot).toLowerCase()
+				)
+
+				if(activeDir && !sameAsRoot)
+				{
+					const activeFullPath = path.join(activeDir, cleaned)
+					const relBase = workspaceRoot
+						? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
+						: ''
+					const displayPath = relBase ? `${relBase}/${cleaned}` : cleaned
+
+					items.push({
+						label: `$(new-file) ${displayPath}`,
+						description: 'Relative to current file',
+						alwaysShow: true,
+						newFileData: {
+							fullPath: activeFullPath,
+							isDirOnly: false
+						}
+					})
+				}
+
+				if(workspaceRoot)
+				{
+					const rootFullPath = path.join(workspaceRoot, cleaned)
+					if(items.length > 0)
+					{
+						items.push({
+							label: 'Workspace root',
+							kind: vscode.QuickPickItemKind.Separator
+						})
+					}
+
+					items.push({
+						label: `$(new-file) ${cleaned}`,
+						description: 'Workspace root',
+						alwaysShow: true,
+						newFileData: {
+							fullPath: rootFullPath,
+							isDirOnly: false
+						}
+					})
+				}
+
+				return items
+			}
+
+			// 2. Path with directory prefix -> matching existing directories + workspace root + relative to current file
+			const isDirOnly = cleaned.endsWith('/')
+			const trimmed = isDirOnly ? cleaned.slice(0, -1) : cleaned
+			const lastSlash = trimmed.lastIndexOf('/')
+			const dirQuery = isDirOnly ? trimmed : trimmed.slice(0, lastSlash)
+			const fileName = isDirOnly ? '' : trimmed.slice(lastSlash + 1)
+			const icon = isDirOnly ? '$(new-folder)' : '$(new-file)'
+
+			const dirs = workspaceRoot ? getDirectoriesForRoot(workspaceRoot) : []
+			const matches = workspaceRoot
+				? findMatchingDirectoriesFromList(dirs, dirQuery).slice(0, 100)
+				: []
+
+			const items = matches.map(relDir =>
+			{
+				const displayPath = fileName ? `${relDir}/${fileName}` : `${relDir}/`
+				const fullPath = path.join(workspaceRoot, relDir, fileName)
+				return {
+					label: `${icon} ${displayPath}`,
+					alwaysShow: true,
+					newFileData: {
+						fullPath,
+						isDirOnly
+					}
+				}
+			})
+
+			// Always include Workspace root option
+			if(workspaceRoot)
+			{
+				const rootFullPath = path.join(workspaceRoot, cleaned)
+				if(items.length > 0)
+				{
+					items.push({
+						label: 'Workspace root',
+						kind: vscode.QuickPickItemKind.Separator
+					})
+				}
+
+				items.push({
+					label: `${icon} ${cleaned}`,
+					description: 'Workspace root',
+					alwaysShow: true,
+					newFileData: {
+						fullPath: rootFullPath,
+						isDirOnly
+					}
+				})
+			}
+
+			// Always append the active file's relative path at the bottom
+			if(activeDir)
+			{
+				const activeFullPath = path.join(activeDir, dirQuery, fileName)
+				const relActiveDir = workspaceRoot
+					? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
+					: activeDir.replace(/\\/g, '/')
+
+				const relativeDisplay = relActiveDir
+					? `${relActiveDir}/${dirQuery}${fileName ? '/' + fileName : '/'}`
+					: `${dirQuery}${fileName ? '/' + fileName : '/'}`
+
+				if(items.length > 0)
+				{
+					items.push({
+						label: 'Relative to current file',
+						kind: vscode.QuickPickItemKind.Separator
+					})
+				}
+
+				items.push({
+					label: `${icon} ${relativeDisplay}`,
+					description: 'Relative to current file',
+					alwaysShow: true,
+					newFileData: {
+						fullPath: activeFullPath,
+						isDirOnly
+					}
+				})
+			}
+
+			return items
+		}
+
+		function updateNewFileResults(value)
+		{
+			const cleaned = parseNewFileQuery(value)
+
+			if(!cleaned)
+			{
+				quickPick.title = MODE_TITLES.newFile
+			}
+			else if(!cleaned.includes('/'))
+			{
+				quickPick.title = activeDir && workspaceRoot
+					? MODE_TITLES.newFileCurrentOrRoot
+					: (activeDir ? MODE_TITLES.newFileCurrent : MODE_TITLES.newFileRoot)
+			}
+			else
+			{
+				quickPick.title = MODE_TITLES.newFileMatch
+			}
+
+			const needsDirs = Boolean(workspaceRoot && cleaned.includes('/'))
+			quickPick.busy = needsDirs && !cachedDirsByRoot.has(workspaceRoot) && isIndexingDirs
+			quickPick.items = buildNewFileItems(cleaned)
+		}
+
+		const FILE_WITH_EXT_RE = /^[^<>:"/\\|?*\s]+\.[^.<>:"/\\|?*\s]+$/
+
+		function buildInlineCreateFileItems(value)
+		{
+			const trimmed = (value || '').trim()
+			if(!trimmed || !FILE_WITH_EXT_RE.test(trimmed) || (!workspaceRoot && !activeDir))
+			{
+				return []
+			}
+
+			const items = []
+			const sameAsRoot = Boolean(
+				activeDir && workspaceRoot &&
+				path.resolve(activeDir).toLowerCase() === path.resolve(workspaceRoot).toLowerCase()
+			)
+
+			if(activeDir && !sameAsRoot)
+			{
+				const activeFullPath = path.join(activeDir, trimmed)
+				const relBase = workspaceRoot
+					? path.relative(workspaceRoot, activeDir).replace(/\\/g, '/')
+					: ''
+				const displayPath = relBase ? `${relBase}/${trimmed}` : trimmed
+
+				items.push({
+					label: `$(new-file) ${displayPath}`,
+					description: 'Create relative to current file',
+					alwaysShow: true,
+					newFileData: {
+						fullPath: activeFullPath,
+						isDirOnly: false
+					}
+				})
+			}
+
+			if(workspaceRoot)
+			{
+				const rootFullPath = path.join(workspaceRoot, trimmed)
+				items.push({
+					label: `$(new-file) ${trimmed}`,
+					description: 'Create in workspace root',
+					alwaysShow: true,
+					newFileData: {
+						fullPath: rootFullPath,
+						isDirOnly: false
+					}
+				})
+			}
+
+			return items
+		}
 
 		function updateFileResults(value)
 		{
@@ -790,29 +1312,36 @@ function activate(context)
 			}
 			const activeFileItems = fileItems.length > 0 ? fileItems : lastFileItems
 
+			const inlineCreateItems = buildInlineCreateFileItems(value)
+			const items = []
+			if(inlineCreateItems.length > 0)
+			{
+				items.push({ label: 'Create File', kind: vscode.QuickPickItemKind.Separator })
+				items.push(...inlineCreateItems)
+			}
 			if(activeFileItems.length > 0)
 			{
-				quickPick.items = [
-					{ label: 'Files', kind: vscode.QuickPickItemKind.Separator },
-					...activeFileItems
-				]
+				items.push({ label: 'Files', kind: vscode.QuickPickItemKind.Separator })
+				items.push(...activeFileItems)
 			}
-			else
-			{
-				quickPick.items = []
-			}
+			quickPick.items = items
 
 			quickPick.busy = (cachedFilesData.length === 0 && isIndexing) || symbolSearchInFlight
 
-			return { terms, rawQueryWithoutSpaces, activeFileItems }
+			return { terms, rawQueryWithoutSpaces, activeFileItems, inlineCreateItems }
 		}
 
 		activeQuickPickRefresh = () =>
 		{
 			const val = quickPick.value
 			const trimmed = val.trim()
-			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>') || val.includes('/') || trimmed.endsWith('$'))
+			if(trimmed.startsWith('?') || trimmed.endsWith('?') || trimmed.startsWith('>') || trimmed.endsWith('>'))
 			{
+				return
+			}
+			if(val.includes('/') || trimmed.endsWith('$'))
+			{
+				updateNewFileResults(val)
 				return
 			}
 			updateFileResults(val)
@@ -980,29 +1509,16 @@ function activate(context)
 			}
 			// --- END: ? Text Search Mode ---
 
-			// --- / or trailing $ Smart New File Mode ---
+			// --- / or trailing $ Smart New File Mode (in-place) ---
 			if(value.includes('/') || trimmedValue.endsWith('$'))
 			{
-				let newFileQuery = trimmedValue.endsWith('$')
-					? trimmedValue.replace(/\$+$/, '').trimEnd()
-					: value
-				const leadingTrimmed = newFileQuery.trimStart()
-				if(leadingTrimmed.startsWith('/'))
-				{
-					newFileQuery = leadingTrimmed.slice(1)
-				}
-				quickPick.hide()
-				vscode.commands.executeCommand('smartNewFile.create', newFileQuery).then(undefined, err =>
-				{
-					console.error('[CustomSearch] Failed to invoke smartNewFile.create:', err)
-					vscode.window.showErrorMessage('Smart New File extension is not available.')
-				})
+				updateNewFileResults(value)
 				return
 			}
 
 			// 1. Process files immediately
 			quickPick.title = MODE_TITLES.filesAndSymbols
-			const { terms, rawQueryWithoutSpaces, activeFileItems } = updateFileResults(value)
+			const { terms, rawQueryWithoutSpaces, activeFileItems, inlineCreateItems } = updateFileResults(value)
 
 			// 2. Fetch and apply the same scoring logic to symbols (debounced)
 			if(terms.length > 0)
@@ -1114,6 +1630,11 @@ function activate(context)
 							if(quickPick.value === value)
 							{
 								const combined = []
+								if(inlineCreateItems.length > 0)
+								{
+									combined.push({ label: 'Create File', kind: vscode.QuickPickItemKind.Separator })
+									combined.push(...inlineCreateItems)
+								}
 								if(symbolItems.length > 0)
 								{
 									combined.push({ label: 'Symbols', kind: vscode.QuickPickItemKind.Separator })
@@ -1147,17 +1668,17 @@ function activate(context)
 		quickPick.onDidAccept(async () =>
 		{
 			const selection = quickPick.selectedItems[0]
-			quickPick.hide()
-
 			if(!selection) return
 
 			if(selection.fileEntry)
 			{
+				quickPick.hide()
 				const doc = await vscode.workspace.openTextDocument(getEntryUri(selection.fileEntry))
 				await vscode.window.showTextDocument(doc)
 			}
 			else if(selection.symbolData)
 			{
+				quickPick.hide()
 				const range = selection.symbolData.location.range
 				const doc = await vscode.workspace.openTextDocument(selection.symbolData.location.uri)
 				const editor = await vscode.window.showTextDocument(doc, { selection: range })
@@ -1165,6 +1686,7 @@ function activate(context)
 			}
 			else if(selection.textMatchData)
 			{
+				quickPick.hide()
 				const { uri, line, col, len } = selection.textMatchData
 				const startPos = new vscode.Position(line, col)
 				const endPos = new vscode.Position(line, col + len)
@@ -1173,6 +1695,16 @@ function activate(context)
 				const doc = await vscode.workspace.openTextDocument(uri)
 				const editor = await vscode.window.showTextDocument(doc, { selection: range })
 				editor.revealRange(range, vscode.TextEditorRevealType.InCenter)
+			}
+			else if(selection.newFileData)
+			{
+				quickPick.hide()
+				const { fullPath, isDirOnly } = selection.newFileData
+				await createAndOpen(fullPath, isDirOnly)
+				if(workspaceRoot)
+				{
+					addDirectoryPathToCache(workspaceRoot, isDirOnly ? fullPath : path.dirname(fullPath))
+				}
 			}
 		})
 
