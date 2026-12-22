@@ -316,3 +316,53 @@ test('parses C# Razor Pages calls: RedirectToPage, Url.Page, LinkGenerator.GetPa
 	assert.equal(ctx6.kind, 'view');
 	assert.equal(ctx6.viewName, '_StatusMessage');
 });
+
+test('parses Razor Layout assignments in .cshtml files', () => {
+	// Standard _ViewStart / view Layout = "_Layout"
+	const code1 = `@{\n\tLayout = "_Layout";\n}`;
+	const ctx1 = parseCursorContext(code1, offsetInside(code1, '_Layout'), 'Views/_ViewStart.cshtml');
+	assert.ok(ctx1);
+	assert.equal(ctx1.kind, 'view');
+	assert.equal(ctx1.viewName, '_Layout');
+	assert.equal(ctx1.source, 'razor-layout');
+	assert.equal(code1.slice(ctx1.originRange.start, ctx1.originRange.end), '_Layout');
+
+	// Single-line without semicolon yet, this.Layout, Layout ??=, verbatim string, multi-line
+	const code2 = `@{ this.Layout = "~/Views/Shared/_AdminLayout.cshtml"; }`;
+	const ctx2 = parseCursorContext(code2, offsetInside(code2, '_AdminLayout'), 'Views/Home/Index.cshtml');
+	assert.ok(ctx2);
+	assert.equal(ctx2.viewName, '~/Views/Shared/_AdminLayout.cshtml');
+
+	const code3 = `@{\n\tLayout ??= @"_Layout";\n}`;
+	const ctx3 = parseCursorContext(code3, offsetInside(code3, '_Layout'), 'Pages/_ViewStart.cshtml');
+	assert.ok(ctx3);
+	assert.equal(ctx3.viewName, '_Layout');
+
+	const code4 = `@{\n\tLayout =\n\t\t"../Shared/_CustomLayout";\n}`;
+	const ctx4 = parseCursorContext(code4, offsetInside(code4, '_CustomLayout'), 'Views/Home/Index.cshtml');
+	assert.ok(ctx4);
+	assert.equal(ctx4.viewName, '../Shared/_CustomLayout');
+});
+
+test('ignores non-layout comparisons, member assignments, variable declarations, concatenations, and .cs files', () => {
+	const eqCode = `@if (Layout == "_Layout") { }`;
+	assert.equal(parseCursorContext(eqCode, offsetInside(eqCode, '_Layout'), 'Views/Home/Index.cshtml'), null);
+
+	const memberCode = `@{ model.Layout = "_Layout"; }`;
+	assert.equal(parseCursorContext(memberCode, offsetInside(memberCode, '_Layout'), 'Views/Home/Index.cshtml'), null);
+
+	const otherNameCode = `@{ myLayout = "_Layout"; }`;
+	assert.equal(parseCursorContext(otherNameCode, offsetInside(otherNameCode, '_Layout'), 'Views/Home/Index.cshtml'), null);
+
+	const declCode = `@{ var Layout = "_Layout"; }`;
+	assert.equal(parseCursorContext(declCode, offsetInside(declCode, '_Layout'), 'Views/Home/Index.cshtml'), null);
+
+	const concatCode = `@{ Layout = "_" + suffix; }`;
+	assert.equal(parseCursorContext(concatCode, offsetInside(concatCode, '_'), 'Views/Home/Index.cshtml'), null);
+
+	const emptyCode = `@{ Layout = ""; }`;
+	assert.equal(parseCursorContext(emptyCode, emptyCode.indexOf('""') + 1, 'Views/Home/Index.cshtml'), null);
+
+	const csCode = `Layout = "_Layout";`;
+	assert.equal(parseCursorContext(csCode, offsetInside(csCode, '_Layout'), 'Models/Config.cs'), null);
+});

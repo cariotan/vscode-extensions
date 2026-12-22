@@ -527,3 +527,67 @@ public class LoginModel : PageModel
 	assert.equal(targets[0].filePath, '/app/Pages/Account/TwoFactor.cshtml');
 	assert.equal(targets[0].label, '/Account/TwoFactor');
 });
+
+test('resolves Layout = "_Layout" across MVC Views, Areas, Razor Pages, hybrid apps, ancestor dirs, and explicit paths', () => {
+	const index = new MvcIndex();
+	index.indexViewFile('c:/repo/Views/Shared/_Layout.cshtml');
+	index.indexViewFile('c:/repo/Views/Shared/_AuthLayout.cshtml');
+	index.indexViewFile('c:/repo/Areas/V2/Views/Shared/_Layout.cshtml');
+	index.indexViewFile('c:/repo/Pages/Shared/_Layout.cshtml');
+	index.indexViewFile('c:/repo/Pages/Admin/_AdminLayout.cshtml');
+	index.indexViewFile('c:/repo/Areas/Identity/Pages/Account/Manage/_Layout.cshtml');
+
+	const layoutSnippet = `@{\n\tLayout = "_Layout";\n}`;
+
+	// 1. MVC root _ViewStart.cshtml -> Views/Shared/_Layout.cshtml (disambiguates from Pages/Shared/_Layout.cshtml)
+	const viewsStart = 'c:/repo/Views/_ViewStart.cshtml';
+	const ctx1 = parseCursorContext(layoutSnippet, offsetInside(layoutSnippet, '_Layout'), viewsStart);
+	const targets1 = resolveTargets(ctx1, viewsStart, layoutSnippet, 0, index);
+	assert.equal(targets1.length, 1);
+	assert.match(targets1[0].filePath, /Views[\\/]Shared[\\/]_Layout\.cshtml$/i);
+	assert.equal(targets1[0].detail, 'Razor Layout');
+
+	// 2. Razor Pages _ViewStart.cshtml -> Pages/Shared/_Layout.cshtml
+	const pagesStart = 'c:/repo/Pages/_ViewStart.cshtml';
+	const ctx2 = parseCursorContext(layoutSnippet, offsetInside(layoutSnippet, '_Layout'), pagesStart);
+	const targets2 = resolveTargets(ctx2, pagesStart, layoutSnippet, 0, index);
+	assert.equal(targets2.length, 1);
+	assert.match(targets2[0].filePath, /Pages[\\/]Shared[\\/]_Layout\.cshtml$/i);
+
+	// 3. Area _ViewStart.cshtml -> Areas/V2/Views/Shared/_Layout.cshtml
+	const v2Start = 'c:/repo/Areas/V2/Views/_ViewStart.cshtml';
+	const ctx3 = parseCursorContext(layoutSnippet, offsetInside(layoutSnippet, '_Layout'), v2Start);
+	const targets3 = resolveTargets(ctx3, v2Start, layoutSnippet, 0, index);
+	assert.equal(targets3.length, 1);
+	assert.match(targets3[0].filePath, /Areas[\\/]V2[\\/]Views[\\/]Shared[\\/]_Layout\.cshtml$/i);
+
+	// 4. Area view referencing root-only layout falls back to Views/Shared/_AuthLayout.cshtml
+	const authSnippet = `@{ Layout = "_AuthLayout"; }`;
+	const v2Login = 'c:/repo/Areas/V2/Views/Account/Login.cshtml';
+	const ctx4 = parseCursorContext(authSnippet, offsetInside(authSnippet, '_AuthLayout'), v2Login);
+	const targets4 = resolveTargets(ctx4, v2Login, authSnippet, 0, index);
+	assert.equal(targets4.length, 1);
+	assert.match(targets4[0].filePath, /Views[\\/]Shared[\\/]_AuthLayout\.cshtml$/i);
+
+	// 5. Razor Pages nested page finds ancestor Pages/Admin/_AdminLayout.cshtml
+	const adminSnippet = `@{ Layout = "_AdminLayout"; }`;
+	const adminUsersPage = 'c:/repo/Pages/Admin/Users/Index.cshtml';
+	const ctx5 = parseCursorContext(adminSnippet, offsetInside(adminSnippet, '_AdminLayout'), adminUsersPage);
+	const targets5 = resolveTargets(ctx5, adminUsersPage, adminSnippet, 0, index);
+	assert.equal(targets5.length, 1);
+	assert.match(targets5[0].filePath, /Pages[\\/]Admin[\\/]_AdminLayout\.cshtml$/i);
+
+	// 6. Nested _Layout.cshtml referencing parent Layout = "_Layout" excludes itself and resolves root layout
+	const nestedLayoutPath = 'c:/repo/Areas/V2/Views/Shared/_Layout.cshtml';
+	const ctx6 = parseCursorContext(layoutSnippet, offsetInside(layoutSnippet, '_Layout'), nestedLayoutPath);
+	const targets6 = resolveTargets(ctx6, nestedLayoutPath, layoutSnippet, 0, index);
+	assert.equal(targets6.length, 1);
+	assert.match(targets6[0].filePath, /^c:[\\/]repo[\\/]Views[\\/]Shared[\\/]_Layout\.cshtml$/i);
+
+	// 7. Explicit app-relative path Layout = "~/Views/Shared/_Layout.cshtml"
+	const explicitSnippet = `@{ Layout = "~/Views/Shared/_Layout.cshtml"; }`;
+	const ctx7 = parseCursorContext(explicitSnippet, offsetInside(explicitSnippet, '_Layout'), pagesStart);
+	const targets7 = resolveTargets(ctx7, pagesStart, explicitSnippet, 0, index);
+	assert.equal(targets7.length, 1);
+	assert.match(targets7[0].filePath, /^c:[\\/]repo[\\/]Views[\\/]Shared[\\/]_Layout\.cshtml$/i);
+});

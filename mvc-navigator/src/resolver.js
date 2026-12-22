@@ -51,9 +51,22 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 		return [];
 	}
 
-	const allViews = index.getAllViews();
+	let allViews = index.getAllViews();
 	if (allViews.length === 0) {
 		return [];
+	}
+
+	const isLayout = ctx.source === 'razor-layout';
+	const viewDetail = isLayout ? 'Razor Layout' : 'Razor View';
+	const mapViewTarget = (v) => toViewTarget(v, viewDetail);
+
+	const normalizedCurrent = (currentFilePath || '').replace(/\\/g, '/');
+	const currentFileKey = normalizePathKey(currentFilePath);
+	if (isLayout) {
+		allViews = allViews.filter((v) => normalizePathKey(v.filePath) !== currentFileKey);
+		if (allViews.length === 0) {
+			return [];
+		}
 	}
 
 	const normalizedRaw = rawViewName.replace(/\\/g, '/');
@@ -89,7 +102,13 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 			(v) => v.normalizedPath.toLowerCase().endsWith(`/${cleanedWithExt}`) ||
 				v.normalizedPath.toLowerCase() === cleanedWithExt
 		);
-		return directMatches.map(toViewTarget);
+		if (directMatches.length > 1 && !cleanedWithExt.startsWith('areas/')) {
+			const rootMatches = directMatches.filter((v) => v.area === '');
+			if (rootMatches.length > 0) {
+				return rootMatches.map(mapViewTarget);
+			}
+		}
+		return directMatches.map(mapViewTarget);
 	}
 
 	// 2. Explicit relative path like "../Shared/_AltchaWidget" or "./_SubPartial.cshtml"
@@ -98,7 +117,7 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 		const resolvedKey = normalizePathKey(path.resolve(currentDirRaw, withExt));
 		const exactRelative = allViews.filter((v) => normalizePathKey(v.filePath) === resolvedKey);
 		if (exactRelative.length > 0) {
-			return exactRelative.map(toViewTarget);
+			return exactRelative.map(mapViewTarget);
 		}
 	}
 
@@ -108,7 +127,7 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 		const resolvedKey = normalizePathKey(path.resolve(currentDirRaw, withExt));
 		const exactFromCurrent = allViews.filter((v) => normalizePathKey(v.filePath) === resolvedKey);
 		if (exactFromCurrent.length > 0) {
-			return exactFromCurrent.map(toViewTarget);
+			return exactFromCurrent.map(mapViewTarget);
 		}
 
 		const suffixLower = `/${withExt.toLowerCase()}`;
@@ -117,14 +136,14 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 			if (area) {
 				const sameArea = suffixMatches.filter((v) => v.area.toLowerCase() === area);
 				if (sameArea.length > 0) {
-					return sameArea.map(toViewTarget);
+					return sameArea.map(mapViewTarget);
 				}
 			}
 			const rootArea = suffixMatches.filter((v) => v.area === '');
 			if (rootArea.length > 0) {
-				return rootArea.map(toViewTarget);
+				return rootArea.map(mapViewTarget);
 			}
-			return suffixMatches.map(toViewTarget);
+			return suffixMatches.map(mapViewTarget);
 		}
 		return [];
 	}
@@ -139,7 +158,7 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 	// Priority 1: Co-located in the exact same directory (feature-folder layout)
 	const sameDir = matchingViews.filter((v) => normalizePathKey(v.dirPath) === currentDir);
 	if (sameDir.length > 0) {
-		return sameDir.map(toViewTarget);
+		return sameDir.map(mapViewTarget);
 	}
 
 	// Priority 2: Standard controller view folder in the same area
@@ -148,17 +167,25 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 			(v) => v.area.toLowerCase() === area && v.controllerFolder.toLowerCase() === controllerName
 		);
 		if (sameAreaCtrlViews.length > 0) {
-			return sameAreaCtrlViews.map(toViewTarget);
+			return sameAreaCtrlViews.map(mapViewTarget);
 		}
 	}
 
-	// Priority 3: Area Shared folder (Areas/<area>/Views/Shared/<view>.cshtml)
+	// Priority 2.5: Ancestor directories within Pages/ (Razor Pages hierarchical layout/partial search)
+	if (/(?:^|\/)Pages\//i.test(normalizedCurrent)) {
+		const ancestorMatches = findInPagesAncestorDirs(matchingViews, currentDirRaw);
+		if (ancestorMatches.length > 0) {
+			return ancestorMatches.map(mapViewTarget);
+		}
+	}
+
+	// Priority 3: Area Shared folder (Areas/<area>/Views/Shared/<view>.cshtml or Areas/<area>/Pages/Shared/<view>.cshtml)
 	if (area) {
 		const areaShared = matchingViews.filter(
 			(v) => v.area.toLowerCase() === area && v.controllerFolder.toLowerCase() === 'shared'
 		);
 		if (areaShared.length > 0) {
-			return areaShared.map(toViewTarget);
+			return preferMatchingViewRoot(areaShared, normalizedCurrent).map(mapViewTarget);
 		}
 	}
 
@@ -167,7 +194,7 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 		(v) => v.area === '' && v.controllerFolder.toLowerCase() === 'shared'
 	);
 	if (rootShared.length > 0) {
-		return rootShared.map(toViewTarget);
+		return preferMatchingViewRoot(rootShared, normalizedCurrent).map(mapViewTarget);
 	}
 
 	// Priority 5: Any controller folder matching controllerName regardless of area
@@ -176,22 +203,65 @@ function resolveViewTargets(ctx, currentFilePath, currentFileText, cursorOffset,
 			(v) => v.controllerFolder.toLowerCase() === controllerName
 		);
 		if (anyAreaCtrlViews.length > 0) {
-			return anyAreaCtrlViews.map(toViewTarget);
+			return anyAreaCtrlViews.map(mapViewTarget);
 		}
 	}
 
 	// Fallback: all matching views by name
-	return matchingViews.map(toViewTarget);
+	return matchingViews.map(mapViewTarget);
 }
 
-function toViewTarget(viewInfo) {
+function findInPagesAncestorDirs(matchingViews, currentDirRaw) {
+	let dir = path.dirname(currentDirRaw);
+	while (dir && dir !== path.dirname(dir)) {
+		const dirNorm = dir.replace(/\\/g, '/');
+		if (!/(?:^|\/)Pages(?:\/|$)/i.test(dirNorm)) {
+			break;
+		}
+		const dirKey = normalizePathKey(dir);
+		const inDir = matchingViews.filter((v) => normalizePathKey(v.dirPath) === dirKey);
+		if (inDir.length > 0) {
+			return inDir;
+		}
+		const sharedKey = normalizePathKey(path.join(dir, 'Shared'));
+		const inShared = matchingViews.filter((v) => normalizePathKey(v.dirPath) === sharedKey);
+		if (inShared.length > 0) {
+			return inShared;
+		}
+		if (/(?:^|\/)Pages$/i.test(dirNorm)) {
+			break;
+		}
+		dir = path.dirname(dir);
+	}
+	return [];
+}
+
+function preferMatchingViewRoot(candidates, normalizedCurrent) {
+	if (candidates.length <= 1) {
+		return candidates;
+	}
+	if (/(?:^|\/)Pages\//i.test(normalizedCurrent)) {
+		const inPages = candidates.filter((v) => /(?:^|\/)Pages\//i.test(v.normalizedPath));
+		if (inPages.length > 0) {
+			return inPages;
+		}
+	} else if (/(?:^|\/)Views\//i.test(normalizedCurrent)) {
+		const inViews = candidates.filter((v) => /(?:^|\/)Views\//i.test(v.normalizedPath));
+		if (inViews.length > 0) {
+			return inViews;
+		}
+	}
+	return candidates;
+}
+
+function toViewTarget(viewInfo, detail = 'Razor View') {
 	const areaPrefix = viewInfo.area ? `[${viewInfo.area}] ` : '';
 	return {
 		filePath: viewInfo.filePath,
 		line: 0,
 		col: 0,
 		label: `${areaPrefix}${viewInfo.controllerFolder}/${viewInfo.viewName}.cshtml`,
-		detail: 'Razor View',
+		detail,
 		kind: 'view'
 	};
 }

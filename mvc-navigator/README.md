@@ -12,6 +12,7 @@ A zero-dependency plain JavaScript VS Code extension that navigates from ASP.NET
   - `asp-page='...'` → jumps to the matching Razor Page `.cshtml` file (supports root-relative, relative, directory index, and area pages).
   - `asp-page-handler='...'` → jumps to the matching `On<Verb><Handler>[Async]` method on the page's `PageModel` (`.cshtml.cs`), using `<form>`/`<button>`/`<a>`/`method` to disambiguate HTTP verbs.
   - `<partial name='...' />` (and `fallback-name='...'`) → jumps to the matching partial view `.cshtml` file when the cursor is on the partial name or anywhere inside the `<partial ... />` tag (outside other attribute values like `model`/`for`).
+  - `Layout = "_Layout"` (including `this.Layout = ...`, `Layout ??= ...`, app-relative, and relative paths) → jumps to the matching layout `.cshtml` file.
   - Reads sibling `asp-controller`, `asp-page`, `asp-area`, `asp-route-area` (including `''` for root), and `method` (`get`/`post`).
 - **Supported C# Calls (`.cs` and inline Razor `@...` expressions)**:
   - `RedirectToAction`, `RedirectToActionPermanent`, `RedirectToActionPreserveMethod`, `RedirectToActionPermanentPreserveMethod`

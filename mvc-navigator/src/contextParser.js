@@ -20,7 +20,7 @@ const path = require('path');
  *   area: AreaSpec,
  *   httpMethodHint: 'GET' | 'POST' | null,
  *   originRange: { start: number, end: number },
- *   source: 'tag-helper' | 'csharp-call'
+ *   source: 'tag-helper' | 'csharp-call' | 'razor-layout'
  * }} CursorContext
  */
 
@@ -44,6 +44,10 @@ function parseCursorContext(text, offset, filePath) {
 		const tagCtx = parseRazorTagHelperContext(text, offset);
 		if (tagCtx) {
 			return tagCtx;
+		}
+		const layoutCtx = parseRazorLayoutAssignment(text, offset);
+		if (layoutCtx) {
+			return layoutCtx;
 		}
 		// Fall through to C# call parsing for inline Razor expressions like @Url.Action("Index", "AltchaChallenge")
 		return parseCSharpCallContext(text, offset);
@@ -372,6 +376,71 @@ function parseHtmlAttributes(tagText, baseOffset) {
 		attrs.push({ name, value, valueStart, valueEnd });
 	}
 	return attrs;
+}
+
+// ---------------------------------------------------------------------------
+// Razor Layout Assignment Parsing (.cshtml): Layout = "_Layout"
+// ---------------------------------------------------------------------------
+
+/**
+ * Parses Razor `Layout = "_Layout"` (including `this.Layout = ...` and `Layout ??= ...`).
+ * @param {string} text
+ * @param {number} offset
+ * @returns {CursorContext | null}
+ */
+function parseRazorLayoutAssignment(text, offset) {
+	const strLit = findCSharpStringLiteralAt(text, offset);
+	if (!strLit) {
+		return null;
+	}
+
+	if (strLit.isInterpolated && strLit.value.includes('{')) {
+		return null;
+	}
+
+	const viewName = strLit.value.trim();
+	if (!viewName) {
+		return null;
+	}
+
+	// Ensure the string literal is not part of a concatenation (e.g. Layout = "_" + name)
+	const afterQuote = text.slice(strLit.closeQuoteOffset + 1);
+	if (/^\s*\+/.test(afterQuote)) {
+		return null;
+	}
+
+	let literalStart = strLit.openQuoteOffset;
+	if (strLit.isVerbatim && strLit.isInterpolated) {
+		literalStart -= 2;
+	} else if (strLit.isVerbatim || strLit.isInterpolated) {
+		literalStart -= 1;
+	}
+
+	const before = text.slice(Math.max(0, literalStart - 200), literalStart);
+	const assignMatch = /(?:^|[^a-zA-Z0-9_.])((?:this\s*\.\s*)?)Layout\s*(?:\?\?=|(?<![=!<>+\-*/%&|^])=)\s*$/.exec(before);
+	if (!assignMatch) {
+		return null;
+	}
+
+	// Reject local variable declarations like `var Layout = "_Layout"` or `string Layout = "_Layout"`
+	if (!assignMatch[1]) {
+		const layoutIdx = before.lastIndexOf('Layout');
+		const beforeLayout = before.slice(0, layoutIdx);
+		if (/\b(?:var|string|const|object|dynamic)\s+$/.test(beforeLayout)) {
+			return null;
+		}
+	}
+
+	return {
+		kind: 'view',
+		actionName: null,
+		viewName,
+		controllerName: null,
+		area: UNSPECIFIED_AREA,
+		httpMethodHint: null,
+		originRange: { start: strLit.contentStart, end: strLit.contentEnd },
+		source: 'razor-layout'
+	};
 }
 
 // ---------------------------------------------------------------------------
