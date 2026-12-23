@@ -1225,12 +1225,39 @@ function activate(context)
 			return items
 		}
 
+		function assembleSearchItems(inlineCreateItems, symbolItems, activeFileItems, createFirst)
+		{
+			const items = []
+			if(createFirst && inlineCreateItems.length > 0)
+			{
+				items.push({ label: 'Create File', kind: vscode.QuickPickItemKind.Separator })
+				items.push(...inlineCreateItems)
+			}
+			if(symbolItems.length > 0)
+			{
+				items.push({ label: 'Symbols', kind: vscode.QuickPickItemKind.Separator })
+				items.push(...symbolItems)
+			}
+			if(activeFileItems.length > 0)
+			{
+				items.push({ label: 'Files', kind: vscode.QuickPickItemKind.Separator })
+				items.push(...activeFileItems)
+			}
+			if(!createFirst && inlineCreateItems.length > 0)
+			{
+				items.push({ label: 'Create File', kind: vscode.QuickPickItemKind.Separator })
+				items.push(...inlineCreateItems)
+			}
+			return items
+		}
+
 		function updateFileResults(value)
 		{
 			const terms = value.trim().toLowerCase().split(/\s+/).filter(Boolean)
 			const rawQueryWithoutSpaces = value.trim().toLowerCase().replace(/\s+/g, '')
 
 			const matched = []
+			let hasExactFileNameMatch = false
 			for(let i = 0; i < cachedFilesData.length; i++)
 			{
 				const file = cachedFilesData[i]
@@ -1255,7 +1282,11 @@ function activate(context)
 				const lowerName = file.lowerFileName
 				let exactScore = -1
 				let fuzzyScore = 0
-				if(lowerName === rawQueryWithoutSpaces) exactScore = 5
+				if(lowerName === rawQueryWithoutSpaces)
+				{
+					exactScore = 5
+					hasExactFileNameMatch = true
+				}
 				else if(lowerName.startsWith(rawQueryWithoutSpaces)) exactScore = 4
 				else if(lowerName.includes(rawQueryWithoutSpaces)) exactScore = 3
 				else if(terms.every(term => lowerName.includes(term))) exactScore = 2
@@ -1313,22 +1344,12 @@ function activate(context)
 			const activeFileItems = fileItems.length > 0 ? fileItems : lastFileItems
 
 			const inlineCreateItems = buildInlineCreateFileItems(value)
-			const items = []
-			if(inlineCreateItems.length > 0)
-			{
-				items.push({ label: 'Create File', kind: vscode.QuickPickItemKind.Separator })
-				items.push(...inlineCreateItems)
-			}
-			if(activeFileItems.length > 0)
-			{
-				items.push({ label: 'Files', kind: vscode.QuickPickItemKind.Separator })
-				items.push(...activeFileItems)
-			}
-			quickPick.items = items
+			const createFirst = !hasExactFileNameMatch
+			quickPick.items = assembleSearchItems(inlineCreateItems, [], activeFileItems, createFirst)
 
 			quickPick.busy = (cachedFilesData.length === 0 && isIndexing) || symbolSearchInFlight
 
-			return { terms, rawQueryWithoutSpaces, activeFileItems, inlineCreateItems }
+			return { terms, rawQueryWithoutSpaces, activeFileItems, inlineCreateItems, createFirst }
 		}
 
 		activeQuickPickRefresh = () =>
@@ -1518,7 +1539,7 @@ function activate(context)
 
 			// 1. Process files immediately
 			quickPick.title = MODE_TITLES.filesAndSymbols
-			const { terms, rawQueryWithoutSpaces, activeFileItems, inlineCreateItems } = updateFileResults(value)
+			const { terms, rawQueryWithoutSpaces, activeFileItems, inlineCreateItems, createFirst } = updateFileResults(value)
 
 			// 2. Fetch and apply the same scoring logic to symbols (debounced)
 			if(terms.length > 0)
@@ -1629,23 +1650,7 @@ function activate(context)
 
 							if(quickPick.value === value)
 							{
-								const combined = []
-								if(inlineCreateItems.length > 0)
-								{
-									combined.push({ label: 'Create File', kind: vscode.QuickPickItemKind.Separator })
-									combined.push(...inlineCreateItems)
-								}
-								if(symbolItems.length > 0)
-								{
-									combined.push({ label: 'Symbols', kind: vscode.QuickPickItemKind.Separator })
-									combined.push(...symbolItems)
-								}
-								if(activeFileItems.length > 0)
-								{
-									combined.push({ label: 'Files', kind: vscode.QuickPickItemKind.Separator })
-									combined.push(...activeFileItems)
-								}
-								quickPick.items = combined
+								quickPick.items = assembleSearchItems(inlineCreateItems, symbolItems, activeFileItems, createFirst)
 							}
 						}
 					}
