@@ -822,7 +822,13 @@ public sealed class MvcRouteValidationHostedService(
 
 			int line = actionAttr?.Line ?? controllerAttr?.Line ?? GetLineNumber(content, tagStart);
 
-			if(actionVal.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(actionVal.LiteralValue))
+			bool hasExplicitAction = actionVal.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(actionVal.LiteralValue);
+			bool hasExplicitController = controllerVal.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(controllerVal.LiteralValue);
+			var mvcAreaTarget = hasExplicitAction && hasExplicitController && areaVal.Kind == ValueKind.Missing
+				? AreaTarget.Any()
+				: areaTarget;
+
+			if(hasExplicitAction)
 			{
 				if(controllerTarget.Kind == ControllerTargetKind.Skipped)
 				{
@@ -834,9 +840,9 @@ public sealed class MvcRouteValidationHostedService(
 					relativePath,
 					line,
 					$"<{tagName} asp-action=\"{actionVal.LiteralValue}\">",
-					areaTarget,
+					mvcAreaTarget,
 					controllerTarget,
-					actionVal.LiteralValue,
+					actionVal.LiteralValue!,
 					catalog,
 					errors);
 
@@ -847,9 +853,9 @@ public sealed class MvcRouteValidationHostedService(
 						attributes,
 						tagName,
 						relativePath,
-						areaTarget,
+						mvcAreaTarget,
 						controllerTarget.Name!,
-						actionVal.LiteralValue,
+						actionVal.LiteralValue!,
 						catalog,
 						errors);
 				}
@@ -1307,10 +1313,14 @@ public sealed class MvcRouteValidationHostedService(
 				continue;
 			}
 
+			bool hasExplicitAction = parsed.Action.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(parsed.Action.LiteralValue);
+			bool hasExplicitController = parsed.Controller.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(parsed.Controller.LiteralValue);
+
 			var areaTarget = parsed.Area.Kind switch
 			{
 				ValueKind.Literal => AreaTarget.Exact(parsed.Area.LiteralValue!),
 				ValueKind.Skipped => AreaTarget.Any(),
+				_ when hasExplicitAction && hasExplicitController => AreaTarget.Any(),
 				_ => ambientArea is not null ? AreaTarget.Exact(ambientArea) : AreaTarget.Any()
 			};
 
@@ -1323,7 +1333,7 @@ public sealed class MvcRouteValidationHostedService(
 					: ControllerTarget.AnyInArea()
 			};
 
-			if(parsed.Action.Kind == ValueKind.Literal && !string.IsNullOrWhiteSpace(parsed.Action.LiteralValue))
+			if(hasExplicitAction)
 			{
 				if(controllerTarget.Kind == ControllerTargetKind.Skipped)
 				{
@@ -1337,7 +1347,7 @@ public sealed class MvcRouteValidationHostedService(
 					$"{methodName}(...)",
 					areaTarget,
 					controllerTarget,
-					parsed.Action.LiteralValue,
+					parsed.Action.LiteralValue!,
 					catalog,
 					errors);
 			}
